@@ -4,8 +4,6 @@ import ProductGrid from "./components/ProductGrid";
 import Recents from "./components/Recents";
 import {
   fetchProductCount,
-  fetchProductsByCategory,
-  searchProducts,
   fetchProducts,
   toggleFavorite,
   setItemsPerPage,
@@ -122,46 +120,32 @@ const ProductPageLayout: React.FC<ProductPageLayoutProps> = ({
       : "";
   };
 
-  // FIXED: Removed fetchFilteredProducts from dependencies to prevent infinite loop
+  // One request for the search term and every filter: GET /products takes
+  // them all together.
   useEffect(() => {
     const fetchData = async () => {
       setFilterLoading(true);
 
-      const hasFilters =
-        filters.categories.length > 0 ||
-        filters.brands.length > 0 ||
-        filters.vehicleTypes.length > 0 ||
-        filters.departments.length > 0 ||
-        filters.minPrice !== 100 ||
-        filters.maxPrice !== 200000;
+      // The slider's defaults mean "any price": don't send them.
+      const priceChanged = filters.minPrice !== 100 || filters.maxPrice !== 200000;
 
       try {
-        if (name && name.trim()) {
-          await dispatch(searchProducts({
-            name: name.trim(),
-            page: currentPage,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          })).unwrap();
-        } else if (hasFilters) {
-          await dispatch(fetchProducts({
-            categories: filters.categories,
-            brands: filters.brands,
-            vehicleTypes: filters.vehicleTypes,
-            departments: filters.departments,
-            minPrice: filters.minPrice,
-            maxPrice: filters.maxPrice,
-            page: currentPage,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          } as any)).unwrap();
-        } else {
-          await dispatch(fetchProducts({
-            page: currentPage,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          })).unwrap();
-        }
+        await dispatch(fetchProducts({
+          q: name?.trim() || undefined,
+          categories: filters.categories,
+          brands: filters.brands,
+          vehicleTypes: filters.vehicleTypes,
+          departments: filters.departments,
+          makers: filters.maker ? [filters.maker] : undefined,
+          models: filters.model ? [filters.model] : undefined,
+          engines: filters.engine ? [filters.engine] : undefined,
+          year: filters.year ? Number(filters.year) : undefined,
+          minPrice: priceChanged ? filters.minPrice : undefined,
+          maxPrice: priceChanged ? filters.maxPrice : undefined,
+          page: currentPage,
+          limit: itemsPerPage,
+          sortBy: sortOrder,
+        })).unwrap();
       } catch (error) {
         console.error('Error fetching products:', error);
       } finally {
@@ -178,6 +162,10 @@ const ProductPageLayout: React.FC<ProductPageLayoutProps> = ({
     filters.brands,
     filters.vehicleTypes,
     filters.departments,
+    filters.maker,
+    filters.model,
+    filters.engine,
+    filters.year,
     filters.minPrice,
     filters.maxPrice,
     name,
@@ -205,68 +193,15 @@ const ProductPageLayout: React.FC<ProductPageLayoutProps> = ({
     const vehicleType = params.get("vehicleType");
     const brand = params.get("brand");
 
-    const fetchInitialData = async () => {
-      setFilterLoading(true);
-      try {
-        if (name && name.trim()) {
-          dispatch(setCurrentPage(1));
-          await dispatch(searchProducts({
-            name: name.trim(),
-            page: 1,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          })).unwrap();
-        } else if (category) {
-          dispatch(setCurrentPage(1));
-          await dispatch(fetchProductsByCategory({
-            categoryId: category,
-            page: 1,
-            limit: itemsPerPage
-          })).unwrap();
-
-          setFilters(prev => ({
-            ...prev,
-            categories: [category]
-          }));
-        }
-        else if (brand) { 
-          dispatch(setCurrentPage(1));
-          setFilters(prev => ({
-            ...prev,
-            brands: [brand]
-          }));
-
-          // Fetch products with brand filter
-          await dispatch(fetchProducts({
-            brands: [brand],
-            page: 1,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          } as any)).unwrap();
-        }
-        else if (vehicleType) {
-          dispatch(setCurrentPage(1));
-          setFilters(prev => ({
-            ...prev,
-            vehicleTypes: [vehicleType]
-          }));
-        } else {
-          await dispatch(fetchProducts({
-            page: 1,
-            limit: itemsPerPage,
-            sortBy: sortOrder
-          })).unwrap();
-          await dispatch(fetchProductCount()).unwrap();
-        }
-      } catch (error) {
-        console.error('Error fetching initial data:', error);
-      } finally {
-        setFilterLoading(false);
-      }
-    };
-
-    fetchInitialData();
-  }, [dispatch, search, itemsPerPage, sortOrder]);
+    // Seed the filters from the link; the effect above does the fetching.
+    if (name || category || brand || vehicleType) dispatch(setCurrentPage(1));
+    if (category) setFilters(prev => ({ ...prev, categories: [category] }));
+    if (brand) setFilters(prev => ({ ...prev, brands: [brand] }));
+    if (vehicleType) setFilters(prev => ({ ...prev, vehicleTypes: [vehicleType] }));
+    if (!name && !category && !brand && !vehicleType) {
+      dispatch(fetchProductCount());
+    }
+  }, [dispatch, search]);
 
   useEffect(() => {
     const params = new URLSearchParams(search);

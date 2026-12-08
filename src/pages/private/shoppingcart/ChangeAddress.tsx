@@ -112,8 +112,8 @@ const ChangeAddress = () => {
                   {address.firstName} {address.lastName}
                 </p>
                 <p className="text-xs text-customGray3">{address.street}</p>
-                {address.direction && (
-                  <p className="text-xs text-customGray3">{address.direction}</p>
+                {address.directions && (
+                  <p className="text-xs text-customGray3">{address.directions}</p>
                 )}
                 <p className="text-xs text-customGray3">
                   {address.city}, {address.state}

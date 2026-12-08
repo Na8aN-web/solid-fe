@@ -10,14 +10,17 @@ import LoaderSpinner from "../../../../components/LoaderSpinner";
 import {
   clearUser,
   getUserById,
-  updateUser,
   updateOwnProfile,
 } from "../../../../store/slices/userSlice";
+import { isSeller } from "../../../../utils/roleUtils";
 
 type UserProfile = {
-  firstName?: string;
-  lastName?: string;
-  companyName?: string;
+  firstName: string;
+  lastName: string;
+  /** Wholesaler's name. */
+  name: string;
+  businessName: string;
+  businessAddress: string;
   phoneNumber: string;
   emailAddress: string;
 };
@@ -36,7 +39,9 @@ const Profile = () => {
   const [userProfile, setUserProfile] = useState<UserProfile>({
     firstName: "",
     lastName: "",
-    companyName: "",
+    name: "",
+    businessName: "",
+    businessAddress: "",
     phoneNumber: "",
     emailAddress: "",
   });
@@ -44,6 +49,9 @@ const Profile = () => {
   const [isSaving, setIsSaving] = useState(false);
 
   const isWholesaler = authUser?.role === "Wholesaler";
+  const isSellerAccount = isSeller(authUser);
+  // A seller's business details are locked once KYC approves them.
+  const businessLocked = isSellerAccount && !!profileUser?.businessVerified;
 
   useEffect(() => {
     if (authUser?._id) {
@@ -58,7 +66,9 @@ const Profile = () => {
       setUserProfile({
         firstName: profileUser.firstName || "",
         lastName: profileUser.lastName || "",
-        companyName: profileUser.companyName || "",
+        name: profileUser.name || "",
+        businessName: profileUser.businessName || "",
+        businessAddress: profileUser.businessAddress || "",
         phoneNumber: profileUser.phoneNumber || "",
         emailAddress: profileUser.email || "",
       });
@@ -81,8 +91,9 @@ const Profile = () => {
 
   const isKYCCompleted = latestKYC?.status === "Approved";
   const isKYCPending =
-    latestKYC?.status === "Pending" || latestKYC?.status === "Flagged";
-  const isKYCRejected = latestKYC?.status === "Rejected";
+    latestKYC?.status === "Pending";
+  const isKYCRejected =
+    latestKYC?.status === "Rejected" || latestKYC?.status === "Resubmit";
 
   const getKYCStatusMessage = () => {
     if (isKYCCompleted) {
@@ -92,7 +103,9 @@ const Profile = () => {
       return "Your business verification documents are under review. Please check back later.";
     }
     if (isKYCRejected) {
-      return "Your business verification was rejected. Please resubmit your documents.";
+      return latestKYC?.status === "Resubmit"
+        ? "We need more information to verify your business. Please resubmit your documents."
+        : "Your business verification was rejected. Please resubmit your documents.";
     }
     return "To complete your profile and begin selling, please upload and verify your business verification documents";
   };
@@ -118,7 +131,7 @@ const Profile = () => {
         icon: "❌",
         showVerifyButton: true,
         buttonText: "Resubmit Documents",
-        buttonLink: "/kyc-resubmit",
+        buttonLink: "/kyc-form",
       };
     }
     return {
@@ -142,81 +155,66 @@ const Profile = () => {
     try {
       setIsSaving(true);
 
-      // PATCH /users/me only accepts firstName, lastName, phoneNumber, email
-      const selfUpdatePayload = {
-        firstName: isWholesaler ? undefined : userProfile.firstName,
-        lastName: isWholesaler ? undefined : userProfile.lastName,
-        phoneNumber: userProfile.phoneNumber,
-        email: userProfile.emailAddress,
-      };
+      // PATCH /users/me takes the phone number and the caller's own role
+      // fields; the email changes through its own verified flow.
+      const payload = isWholesaler
+        ? { name: userProfile.name }
+        : isSellerAccount
+          ? businessLocked
+            ? {}
+            : {
+                businessName: userProfile.businessName,
+                businessAddress: userProfile.businessAddress,
+              }
+          : { firstName: userProfile.firstName, lastName: userProfile.lastName };
 
       const updatedUser = await dispatch(
-        updateOwnProfile(selfUpdatePayload),
+        updateOwnProfile({ ...payload, phoneNumber: userProfile.phoneNumber }),
       ).unwrap();
 
-      let mergedUser: any = { ...authUser, ...updatedUser };
-
-      // companyName isn't accepted by /users/me — fall back to the general
-      // update endpoint for wholesalers editing their company name.
-      if (isWholesaler) {
-        const companyUpdatedUser = await dispatch(
-          updateUser({
-            id: authUser._id,
-            data: { companyName: userProfile.companyName, role: authUser.role },
-          }),
-        ).unwrap();
-        mergedUser = { ...mergedUser, ...companyUpdatedUser };
-      }
-
       // Sync auth slice so navbar etc update
-      dispatch(setUser(mergedUser));
+      dispatch(setUser({ ...authUser, ...updatedUser }));
 
       toast("Profile updated successfully.", "success");
     } catch (error) {
-      toast("Failed to update profile. Please try again.", "error");
+      toast(
+        typeof error === "string" ? error : "Failed to update profile. Please try again.",
+        "error",
+      );
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Get user initials for avatar
-  const getInitials = () => {
-    if (isWholesaler) {
-      const name = userProfile.companyName || profileUser?.companyName || "";
-      return name ? name.charAt(0).toUpperCase() : "W";
-    }
-    const first = userProfile.firstName || "";
-    return first ? first.charAt(0).toUpperCase() : "U";
-  };
-
   const getDisplayName = () => {
-    if (isWholesaler) return userProfile.companyName || "Wholesaler";
+    if (isWholesaler) return userProfile.name || "Wholesaler";
+    if (isSellerAccount) return userProfile.businessName || "Seller";
     return userProfile.firstName || "User";
   };
+
+  const getInitials = () => getDisplayName().charAt(0).toUpperCase();
 
   const renderEditableField = (
     field: keyof UserProfile,
     label: string,
     type = "text",
-  ) => {
-    if (isWholesaler && (field === "firstName" || field === "lastName"))
-      return null;
-    if (!isWholesaler && field === "companyName") return null;
-
-    return (
-      <div className="flex justify-between items-center">
-        <div className="flex-1">
-          <label className="text-[#827E7E] text-sm pb-2">{label}</label>
-          <input
-            type={type}
-            value={userProfile[field] || ""}
-            onChange={(e) => handleEdit(field, e.target.value)}
-            className="font-medium bg-transparent border-b border-transparent focus:border-primary focus:outline-none w-full pb-1 transition-colors"
-          />
-        </div>
+    readOnly = false,
+  ) => (
+    <div className="flex justify-between items-center">
+      <div className="flex-1">
+        <label className="text-[#827E7E] text-sm pb-2">{label}</label>
+        <input
+          type={type}
+          value={userProfile[field] || ""}
+          readOnly={readOnly}
+          onChange={(e) => handleEdit(field, e.target.value)}
+          className={`font-medium bg-transparent border-b border-transparent focus:outline-none w-full pb-1 transition-colors ${
+            readOnly ? "text-[#827E7E] cursor-not-allowed" : "focus:border-primary"
+          }`}
+        />
       </div>
-    );
-  };
+    </div>
+  );
 
   if (!authUser || userLoading || !profileUser) {
     return <LoaderSpinner txt="profile" />;
@@ -266,7 +264,17 @@ const Profile = () => {
 
       <div className="bg-white p-6 rounded-b-lg border border-gray-200 space-y-6">
         {isWholesaler ? (
-          renderEditableField("companyName", "Business Name")
+          renderEditableField("name", "Business Name")
+        ) : isSellerAccount ? (
+          <>
+            {renderEditableField("businessName", "Business Name", "text", businessLocked)}
+            {renderEditableField("businessAddress", "Business Address", "text", businessLocked)}
+            {businessLocked && (
+              <p className="text-xs text-[#827E7E]">
+                Your business details were verified and can no longer be changed here.
+              </p>
+            )}
+          </>
         ) : (
           <>
             {renderEditableField("firstName", "First Name")}
@@ -275,7 +283,12 @@ const Profile = () => {
         )}
 
         {renderEditableField("phoneNumber", "Phone Number", "tel")}
-        {renderEditableField("emailAddress", "Email Address", "email")}
+        {renderEditableField("emailAddress", "Email Address", "email", true)}
+        {profileUser.pendingEmail && (
+          <p className="text-xs text-[#827E7E]">
+            Waiting for {profileUser.pendingEmail} to be confirmed.
+          </p>
+        )}
 
         <button
           disabled={isSaving}

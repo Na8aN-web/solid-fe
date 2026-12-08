@@ -1,21 +1,23 @@
 import React, { useState } from "react";
 import { OrderListProps } from "../types/order";
-import { orderData } from "../data/orderData";
 import OrderListItem from "./OrderListItem";
 import SearchInput from "./SearchInput";
 
-const OrderList: React.FC<OrderListProps> = ({ 
-    onViewDetails, 
+const OrderList: React.FC<OrderListProps> = ({
+    orders,
+    onViewDetails,
     onTrackOrder, 
     activeFilter 
 }) => {
     const [searchQuery, setSearchQuery] = useState("");
 
     // Filter orders based on active filter and search query
-    const filteredOrders = orderData.filter(order => {
+    const query = searchQuery.trim().toLowerCase();
+    const filteredOrders = orders.filter(order => {
         const matchesFilter = activeFilter === "All" || order.status === activeFilter;
-        const matchesSearch = order.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            order.id.includes(searchQuery);
+        const matchesSearch = !query ||
+            order.name.toLowerCase().includes(query) ||
+            order.ref.toLowerCase().includes(query);
         return matchesFilter && matchesSearch;
     });
 
@@ -26,7 +28,7 @@ const OrderList: React.FC<OrderListProps> = ({
                     <SearchInput 
                         value={searchQuery}
                         onChange={setSearchQuery}
-                        placeholder="Search products"
+                        placeholder="Search orders"
                     />
                 </div>
 

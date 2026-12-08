@@ -5,6 +5,7 @@ import Navbar from './components/Navbar';
 import { useAppDispatch, useAppSelector } from '../../store/hooks';
 import {
     verifyEmailOTP,
+    resendVerificationEmail,
     clearEmailVerificationError,
     resetRedirectToLogin // Import the reset action
 } from '../../store/slices/authSlice';
@@ -28,7 +29,8 @@ const EmailVerification: React.FC = () => {
             error,
             isRequired,
             redirectToLogin, // Get redirect flag from Redux
-            otpToken // NEW: Get the OTP token from Redux
+            otpToken,
+            email: pendingEmail
         },
         isAuthenticated
     } = useAppSelector(state => state.auth);
@@ -85,6 +87,22 @@ const EmailVerification: React.FC = () => {
         }
     }, [isRequired, user, isAuthenticated, otpToken, navigate]);
 
+    const [resending, setResending] = useState(false);
+    const handleResend = async () => {
+        if (!pendingEmail || timer > 0 || resending) return;
+        setResending(true);
+        try {
+            await dispatch(resendVerificationEmail(pendingEmail)).unwrap();
+            setOtp(['', '', '', '', '', '']);
+            setTimer(60);
+            toast('A new code is on its way to your email.', 'success');
+        } catch {
+            // The error is shown from the verification state.
+        } finally {
+            setResending(false);
+        }
+    };
+
     const handleInputChange = (index: number, value: string) => {
         if (value.length > 1) return; // Prevent multiple characters
 
@@ -132,7 +150,7 @@ const EmailVerification: React.FC = () => {
         if (!otpToken) {
             console.error('OTP token not found');
             // You might want to redirect to registration or show an error
-            navigate('/register');
+            navigate('/signup');
             return;
         }
 
@@ -156,7 +174,7 @@ const EmailVerification: React.FC = () => {
                                 Your verification session has expired. Please register again to receive a new verification code.
                             </p>
                             <button
-                                onClick={() => navigate('/register')}
+                                onClick={() => navigate('/signup')}
                                 className="w-full py-3 rounded-lg text-white font-bold bg-[#003366] hover:bg-blue-700 transition-colors"
                             >
                                 Back to Registration
@@ -248,6 +266,23 @@ const EmailVerification: React.FC = () => {
                             >
                                 {isLoading ? 'Verifying...' : 'Verify Email'}
                             </button>
+                            {pendingEmail && (
+                                <p className="text-center text-sm text-[#827E7E]">
+                                    Didn't get the code?{' '}
+                                    {timer > 0 ? (
+                                        <span>Resend in {timer}s</span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={handleResend}
+                                            disabled={resending}
+                                            className="text-[#003366] font-semibold hover:underline disabled:opacity-50"
+                                        >
+                                            {resending ? 'Sending...' : 'Resend code'}
+                                        </button>
+                                    )}
+                                </p>
+                            )}
                         </form>
                     ) : (
                         <div className="text-center">

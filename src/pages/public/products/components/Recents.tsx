@@ -66,9 +66,9 @@ const Recents = () => {
               <SwiperSlide key={product._id}>
                 <ProductCard
                   productId={product._id}
-                  image={product.images?.[0] || ""} // use first image from array
+                  image={product.image || ""}
                   title={product.name}
-                  category={product.category}
+                  category={product.categoryName || ""}
                   displayPrice={product.displayPrice}
                   regularPrice={product.regularPrice}
                   discount={discount ? `${discount}%` : undefined}

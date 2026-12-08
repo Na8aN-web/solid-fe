@@ -5,7 +5,12 @@ import BusinessCard from "./components/BusinessCard";
 import UploadCard from "./components/UploadCard";
 import { ArrowLeft } from "lucide-react";
 import { AppDispatch, RootState } from "../../../../store";
-import { submitKYC, clearError } from "../../../../store/slices/kycSlice";
+import {
+  submitKYC,
+  resubmitKYC,
+  fetchUserKYC,
+  clearError,
+} from "../../../../store/slices/kycSlice";
 import { KYCFormData } from "../../../../services/kyc/types";
 import { useToast } from "../../../../components/Toast";
 
@@ -21,7 +26,10 @@ interface StepsDataType {
 const BusinessInfo = () => {
   const dispatch = useDispatch<AppDispatch>();
   const navigate = useNavigate();
-  const { submitting, error } = useSelector((state: RootState) => state.kyc);
+  const { submitting, error, userKYC } = useSelector((state: RootState) => state.kyc);
+  // A Rejected or Resubmit KYC is replaced (PUT /kyc/my), not submitted again.
+  const isResubmission =
+    userKYC?.status === "Rejected" || userKYC?.status === "Resubmit";
   const { user } = useSelector((state: RootState) => state.auth);
   const { toast } = useToast();
 
@@ -46,6 +54,10 @@ const BusinessInfo = () => {
   }, [navigate]);
 
   useEffect(() => {
+    dispatch(fetchUserKYC());
+  }, [dispatch]);
+
+  useEffect(() => {
     if (error) {
       toast(error, "error");
       dispatch(clearError());
@@ -65,7 +77,7 @@ const BusinessInfo = () => {
   const allUploaded = businessCert && proofOfAddress && proofOfSourcing;
 
   const handleContinue = async () => {
-    if (!formData || !validateFiles() || !user?.email) return;
+    if (!formData || !validateFiles() || submitting) return;
 
     const kycData: KYCFormData = {
       businessName: formData.businessName,
@@ -73,8 +85,8 @@ const BusinessInfo = () => {
       typeOfBusiness: formData.typeOfBusiness,
       dateOfIncorporation: formData.dateOfIncorporation,
       businessAddress: formData.businessAddress,
-      taxId: formData.taxId,
-      emailAddress: user.email,
+      taxId: formData.taxId || undefined,
+      emailAddress: formData.emailAddress || user?.email || undefined,
       website: formData.website || undefined,
       businessCert: businessCert!,
       proofOfAddress: proofOfAddress!,
@@ -82,7 +94,11 @@ const BusinessInfo = () => {
     };
 
     try {
-      // const result = await dispatch(submitKYC(kycData)).unwrap();
+      if (isResubmission) {
+        await dispatch(resubmitKYC(kycData)).unwrap();
+      } else {
+        await dispatch(submitKYC(kycData)).unwrap();
+      }
 
       window.scrollTo({ top: 0, behavior: "smooth" });
       setIsCompleted(true);
@@ -94,8 +110,8 @@ const BusinessInfo = () => {
         navigate("/account-information/profile");
       }, 2000);
 
-    } catch (error) {
-      toast("KYC submission failed. Please try again.", "error");
+    } catch {
+      // The error effect above shows the API's message.
     }
   };
 

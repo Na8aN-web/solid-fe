@@ -5,31 +5,13 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "../../../../store/hooks";
 import {
   addProductToCart,
-  updateCartProductData,
 } from "../../../../store/slices/cartSlice";
 import { toggleProductInWishlist } from "../../../../store/slices/wishlistSlice";
 import { FilterState } from "../ProductPageLayout";
 import SuccessModal from "../../../../components/SuccessModal";
 import { MdFavoriteBorder, MdFavorite } from "react-icons/md";
 import { useToast } from "../../../../components/Toast";
-
-interface Product {
-  _id: string;
-  name: string;
-  category: string;
-  maker: string;
-  model: string;
-  year: string;
-  displayPrice: number;
-  regularPrice: number;
-  image: string;
-  description: string;
-  numReviews: number;
-  rating: number;
-  discount: number;
-  favorite: boolean;
-  stockStatus?: string;
-}
+import type { Product } from "../../../../services/products/types";
 
 interface ProductGridProps {
   products: Product[];
@@ -97,7 +79,6 @@ const ProductGrid: React.FC<ProductGridProps> = ({
 
   const { toast } = useToast();
   const dispatch = useAppDispatch();
-  const { cart } = useAppSelector((state) => state.cart);
   const { wishlist } = useAppSelector((state) => state.wishlist);
   const { isAuthenticated } = useAppSelector((state) => state.auth);
   const navigate = useNavigate();
@@ -120,71 +101,20 @@ const ProductGrid: React.FC<ProductGridProps> = ({
     return () => window.removeEventListener("resize", checkIfMobile);
   }, [setIsMobile]);
 
-  useEffect(() => {
-    if (products.length > 0 && cart && cart.products) {
-      products.forEach((product) => {
-        const cartItem = cart.products.find(
-          (item) => item.product._id === product._id,
-        );
-        if (
-          cartItem &&
-          (!cartItem.product.name ||
-            cartItem.product.name === "Product" ||
-            !cartItem.product.salesPrice)
-        ) {
-          dispatch(
-            updateCartProductData({
-              productId: product._id,
-              productData: {
-                name: product.name,
-                images: [product.image],
-                salesPrice: product.displayPrice,
-                stockStatus: "In Stock",
-                brand: {
-                  _id: product.maker || "unknown",
-                  name: product.maker || "Unknown",
-                },
-              },
-            }),
-          );
-        }
-      });
-    }
-  }, [products, cart, dispatch]);
-
   const handleAddToCart = async (productId: string, productName: string) => {
     const product = products.find((p) => p._id === productId);
     if (!product) return;
 
-    const productData = {
-      _id: product._id,
-      name: product.name,
-      images: [product.image],
-      salesPrice: product.displayPrice,
-      displayPrice: product.displayPrice,
-      regularPrice: product.regularPrice,
-      stockStatus: product.stockStatus,
-      brand: {
-        _id: product.maker || "unknown",
-        name: product.maker || "Unknown",
-      },
-      maker: product.maker || "Unknown",
-    };
-
     try {
       setAddingProductId(productId);
       await dispatch(
-        addProductToCart({
-          productId,
-          quantity: 1,
-          productData,
-        }),
+        addProductToCart({ productId, quantity: 1 }),
       ).unwrap();
 
       setLastAddedProduct({ id: productId, name: productName });
       setShowSuccessModal(true);
-    } catch (error) {
-      toast("Failed to add product to cart. Please try again.", "error");
+    } catch (error: any) {
+      toast(typeof error === "string" ? error : "Failed to add product to cart. Please try again.", "error");
     } finally {
       setAddingProductId(null);
     }

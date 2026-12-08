@@ -4,6 +4,7 @@ import { logout } from "../store/slices/authSlice";
 import { useAppSelector, useAppDispatch } from "../store/hooks";
 import SearchFilter from "./SearchFilter";
 import { fetchCategories } from "../store/slices/categoriesSlice";
+import { isSeller, isFullAdmin, getUserDisplayName } from "../utils/roleUtils";
 
 interface NavProps {
   isMenuOpen: boolean;
@@ -57,8 +58,7 @@ const Navbar: React.FC<NavProps> = ({ isMenuOpen, setIsMenuOpen }) => {
       return;
     }
 
-    if (user.role !== "SubDistributor") {
-      // If not a subdistributor, show error or redirect
+    if (!isSeller(user) && !isFullAdmin(user)) {
       console.warn("Unauthorized access to admin section");
       return;
     }
@@ -205,7 +205,7 @@ const Navbar: React.FC<NavProps> = ({ isMenuOpen, setIsMenuOpen }) => {
               >
                 <div className="w-[40px] h-[40px] bg-[#E3E6EA] rounded-full flex items-center justify-center">
                   <p className="text-base font-semibold text-customBrown">
-                    {getInitial(isAuthenticated && user?.firstName)}
+                    {getInitial(isAuthenticated ? getUserDisplayName(user) : undefined)}
                   </p>
                 </div>
                 <img
@@ -274,7 +274,7 @@ const Navbar: React.FC<NavProps> = ({ isMenuOpen, setIsMenuOpen }) => {
                       <img alt="messages" src="/chat.svg" className="w-4 h-4" />
                       Messages
                     </li>
-                    {userRole === "SubDistributor" && (
+                    {(isSeller(user) || isFullAdmin(user)) && (
                       <li
                         className="flex items-center gap-2 text-[#5E5E5E] cursor-pointer hover:text-primary"
                         onClick={handleAdminNavigation}

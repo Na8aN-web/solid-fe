@@ -13,6 +13,7 @@ import SidebarIcon10 from "../../../assets/10.png";
 import SidebarIcon11 from "../../../assets/11.png";
 import SidebarIcon12 from "../../../assets/12.png";
 import Logo from "../../../assets/logo.png";
+import { isSeller } from "../../../utils/roleUtils";
 
 // Define the shape of your Redux state
 interface RootState {
@@ -79,7 +80,7 @@ const AdminSidebar = () => {
   };
 
   // Determine which sidebar items to show based on user role
-  const isSubdistributor = user?.role === "SubDistributor" || user?.role === "sub-distributors";
+  const isSubdistributor = isSeller(user);
   const sidebarItems = isSubdistributor ? subdistributorSidebarItems : fullAdminSidebarItems;
 
   return (

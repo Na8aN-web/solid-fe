@@ -8,15 +8,17 @@ import { useNavigate } from "react-router-dom";
 import FilterSection from "../components/FilterSection";
 import { useAppDispatch, useAppSelector } from "../../../store/hooks";
 import {
-  fetchProducts,
-  searchProducts,
-  setCurrentPage,
-} from "../../../store/slices/productSlice";
-import {
   deleteProduct,
   fetchAllBrands,
   fetchAllCategories,
+  fetchManagedProducts,
+  publishProduct,
+  rejectProduct,
+  submitProduct,
 } from "../../../store/slices/adminDashboardSlice";
+import { formatNaira } from "../../../services/api/normalize";
+import { isFullAdmin } from "../../../utils/roleUtils";
+import { useToast } from "../../../components/Toast";
 import ErrorButton from "../../../components/ErrorButton";
 import LoaderSpinner from "../../../components/LoaderSpinner";
 
@@ -24,12 +26,22 @@ import LoaderSpinner from "../../../components/LoaderSpinner";
 const Products: React.FC = () => {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
-  const { products, loading, error, currentPage, totalProducts } =
-    useAppSelector((state) => state.products);
-
-  const { categories, brands } = useAppSelector(
-    (state) => state.adminDashboard
-  );
+  const { toast } = useToast();
+  const authUser = useAppSelector((state) => state.auth.user);
+  const isAdmin = isFullAdmin(authUser);
+  // GET /products/manage: everyone's products for an admin, a seller's own
+  // otherwise, whatever their listing status.
+  const {
+    categories,
+    brands,
+    products,
+    productsPagination,
+    loading: { products: loading },
+    error: { products: error },
+  } = useAppSelector((state) => state.adminDashboard);
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalProducts = productsPagination?.total ?? 0;
+  const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
 
   // Local state
   const [searchTerm, setSearchTerm] = useState("");
@@ -50,8 +62,7 @@ const Products: React.FC = () => {
 
   // Sort options
   const sortOptions = [
-    { label: "Newest First", value: "-createdAt" },
-    { label: "Oldest First", value: "createdAt" },
+    { label: "Last Changed", value: "-createdAt" },
     { label: "Name Ascending", value: "name-asc" },
     { label: "Price Low to High", value: "price-asc" },
     { label: "Price High to Low", value: "price-desc" },
@@ -75,6 +86,8 @@ const Products: React.FC = () => {
     [brands]
   );
   const statusOptions = ["All Status", "In Stock", "Out of Stock"];
+  const listingOptions = ["All Listings", "Published", "Pending", "Draft", "Rejected", "Archived"];
+  const [selectedListing, setSelectedListing] = useState("All Listings");
 
   const filterOptions = [
     {
@@ -95,14 +108,43 @@ const Products: React.FC = () => {
       value: selectedStatus,
       onChange: setSelectedStatus,
     },
+    {
+      label: "Listing",
+      options: listingOptions,
+      value: selectedListing,
+      onChange: (value: string) => {
+        setSelectedListing(value);
+        setCurrentPage(1);
+      },
+    },
   ];
 
-  const getStockStatus = (stock: number) => {
-    if (stock === 0)
-      return { text: "Out of Stock", color: "bg-[#F3F3F3] text-[#919191]" };
-    if (stock <= 20)
-      return { text: "Low Stock", color: "bg-[#FFF3E0] text-[#FF8A00]" };
-    return { text: "In Stock", color: "bg-[#E1F1E0] text-[#15B70D]" };
+  const getStockStatus = (stockStatus?: string) =>
+    stockStatus === "Out of Stock"
+      ? { text: "Out of Stock", color: "bg-[#F3F3F3] text-[#919191]" }
+      : { text: "In Stock", color: "bg-[#E1F1E0] text-[#15B70D]" };
+
+  const listingBadge = (product: { listingStatus?: string; archivedAt?: string }) => {
+    if (product.archivedAt) return { text: "Archived", color: "bg-gray-100 text-gray-600" };
+    switch (product.listingStatus) {
+      case "pending":
+        return { text: "Pending review", color: "bg-yellow-100 text-yellow-800" };
+      case "draft":
+        return { text: "Draft", color: "bg-blue-100 text-blue-800" };
+      case "rejected":
+        return { text: "Rejected", color: "bg-red-100 text-red-800" };
+      default:
+        return { text: "Published", color: "bg-green-100 text-green-800" };
+    }
+  };
+
+  const runListingAction = async (action: Promise<unknown>, success: string) => {
+    try {
+      await action;
+      toast(success, "success");
+    } catch (err) {
+      toast(typeof err === "string" ? err : "That didn't work. Please try again.", "error");
+    }
   };
 
   const handleEdit = (id: string) => {
@@ -120,7 +162,7 @@ const Products: React.FC = () => {
     try {
       await dispatch(deleteProduct(productToDelete)).unwrap();
 
-      setModalMessage("Product deleted successfully!");
+      setModalMessage("Product archived. It's hidden from the store and kept for past orders.");
       setIsError(false);
       setShowAlertModal(true);
 
@@ -138,7 +180,7 @@ const Products: React.FC = () => {
   };
 
   const handlePageChange = (page: number) => {
-    dispatch(setCurrentPage(page));
+    setCurrentPage(page);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -157,12 +199,11 @@ const Products: React.FC = () => {
 
   const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(e.target.value);
-    dispatch(setCurrentPage(1));
+    setCurrentPage(1);
   };
 
   const handleSortChange = (newSort: string) => {
     setSortBy(newSort);
-    dispatch(setCurrentPage(1));
   };
 
   // Calculate pagination
@@ -199,51 +240,23 @@ const Products: React.FC = () => {
     return pages;
   };
 
-  // Function to fetch products with filters
+  // Search and listing status go to the API; category, brand, stock and
+  // sort apply to the page loaded.
   const fetchProductsWithFilters = useCallback(() => {
-    const filters: any = {
-      page: currentPage,
-      limit: itemsPerPage,
-      sortBy: sortBy,
-    };
-
-    // Add category filter if selected
-    if (selectedCategory !== "All Category") {
-      const category = categories.find((cat) => cat.name === selectedCategory);
-      if (category) {
-        filters.categories = [category._id];
-      }
-    }
-
-    // Add brand filter if selected
-    if (selectedBrand !== "All Brands") {
-      const brand = brands.find((b) => b.name === selectedBrand);
-      if (brand) {
-        filters.brands = [brand._id];
-      }
-    }
-
-    // Search or fetch products
-    if (searchTerm.trim()) {
-      dispatch(
-        searchProducts({
-          name: searchTerm,
-          ...filters,
-        })
-      );
-    } else {
-      dispatch(fetchProducts(filters));
-    }
-  }, [
-    dispatch,
-    currentPage,
-    searchTerm,
-    selectedCategory,
-    selectedBrand,
-    sortBy,
-    categories,
-    brands,
-  ]);
+    const listing = selectedListing.toLowerCase();
+    dispatch(
+      fetchManagedProducts({
+        page: currentPage,
+        limit: itemsPerPage,
+        q: searchTerm.trim() || undefined,
+        ...(listing === "archived"
+          ? { archived: true }
+          : listing !== "all listings"
+            ? { listingStatus: listing }
+            : {}),
+      })
+    );
+  }, [dispatch, currentPage, searchTerm, selectedListing]);
 
   // Fetch categories and brands on mount
   useEffect(() => {
@@ -263,23 +276,27 @@ const Products: React.FC = () => {
     return () => clearTimeout(timeoutId);
   }, [searchTerm, fetchProductsWithFilters]);
 
-  // Filter products by stock status on frontend
   const filteredProducts = React.useMemo(() => {
-    if (selectedStatus === "All Status") return productsList;
-
-    return productsList.filter((product) => {
-      const stock = product.stock || product.quantity || 0;
-      const status = getStockStatus(stock);
-
-      if (selectedStatus === "In Stock") return status.text === "In Stock";
-      if (selectedStatus === "Low Stock") return status.text === "Low Stock";
-      if (selectedStatus === "Out of Stock")
-        return status.text === "Out of Stock";
-
+    const list = productsList.filter((product) => {
+      if (selectedCategory !== "All Category" && product.category?.name !== selectedCategory) return false;
+      if (selectedBrand !== "All Brands" && product.brand?.name !== selectedBrand) return false;
+      if (selectedStatus !== "All Status" && getStockStatus(product.stockStatus).text !== selectedStatus) return false;
       return true;
     });
-  }, [productsList, selectedStatus]);
-
+    const price = (p: typeof list[number]) => p.displayPrice ?? p.salesPrice ?? 0;
+    switch (sortBy) {
+      case "name-asc":
+        return [...list].sort((a, b) => a.name.localeCompare(b.name));
+      case "price-asc":
+        return [...list].sort((a, b) => price(a) - price(b));
+      case "price-desc":
+        return [...list].sort((a, b) => price(b) - price(a));
+      case "rating-desc":
+        return [...list].sort((a, b) => (b.averageRating ?? 0) - (a.averageRating ?? 0));
+      default:
+        return list;
+    }
+  }, [productsList, selectedCategory, selectedBrand, selectedStatus, sortBy]);
 
   // Calculate display range
   const startItem = (currentPage - 1) * itemsPerPage + 1;
@@ -409,7 +426,7 @@ const Products: React.FC = () => {
                   <th className="p-4">Brand</th>
                   <th className="p-4">Price</th>
                   <th className="p-4">Stock</th>
-                  <th className="p-4">Status</th>
+                  <th className="p-4">Listing</th>
                   <th className="p-4">Action</th>
                 </tr>
               </thead>
@@ -423,8 +440,8 @@ const Products: React.FC = () => {
                 )}
                 {filteredProducts.length > 0 ? (
                   filteredProducts.map((product) => {
-                    const currentStock = product.stock || product.quantity || 0;
-                    const stockStatus = getStockStatus(currentStock);
+                    const stockStatus = getStockStatus(product.stockStatus);
+                    const listing = listingBadge(product);
 
                     return (
                       <tr
@@ -454,22 +471,27 @@ const Products: React.FC = () => {
                           {product._id.slice(-8).toUpperCase()}
                         </td>
                         <td className="p-4 text-sm">
-                          {product.categoryName || product.category || "N/A"}
+                          {product.category?.name || "N/A"}
                         </td>
                         <td className="p-4 text-sm font-medium">
-                          {product.brandName || product.maker || "N/A"}
+                          {product.brand?.name || "N/A"}
                         </td>
                         <td className="p-4 text-sm">
-                          ₦{(product.displayPrice || 0).toLocaleString()}
-                        </td>
-                        <td className="p-4 text-sm font-medium">
-                          {currentStock}
+                          {formatNaira(product.salesPrice ?? product.displayPrice ?? 0)}
                         </td>
                         <td className="p-4">
                           <span
                             className={`px-2 py-1 rounded-[4px] text-xs font-normal whitespace-nowrap ${stockStatus.color}`}
                           >
                             {stockStatus.text}
+                          </span>
+                        </td>
+                        <td className="p-4">
+                          <span
+                            title={product.rejectionReason || undefined}
+                            className={`px-2 py-1 rounded-[4px] text-xs font-normal whitespace-nowrap ${listing.color}`}
+                          >
+                            {listing.text}
                           </span>
                         </td>
                         <td className="p-4">
@@ -481,6 +503,41 @@ const Products: React.FC = () => {
                               <img src={edit} alt="" className="w-3 h-3" />
                               Edit
                             </button>
+                            {isAdmin && product.listingStatus === "pending" && !product.archivedAt && (
+                              <>
+                                <button
+                                  onClick={() =>
+                                    runListingAction(
+                                      dispatch(publishProduct(product._id)).unwrap(),
+                                      "Product published; the seller was emailed."
+                                    )
+                                  }
+                                  className="px-2 h-[30px] rounded-[6px] bg-green-600 text-white text-xs font-semibold hover:bg-green-700"
+                                >
+                                  Publish
+                                </button>
+                                <button
+                                  onClick={() => setRejecting({ id: product._id, reason: "" })}
+                                  className="px-2 h-[30px] rounded-[6px] border border-red-300 text-red-600 text-xs font-semibold hover:bg-red-50"
+                                >
+                                  Reject
+                                </button>
+                              </>
+                            )}
+                            {(product.listingStatus === "draft" || product.listingStatus === "rejected") &&
+                              !product.archivedAt && (
+                                <button
+                                  onClick={() =>
+                                    runListingAction(
+                                      dispatch(submitProduct(product._id)).unwrap(),
+                                      isAdmin ? "Product published." : "Product sent for review."
+                                    )
+                                  }
+                                  className="px-2 h-[30px] rounded-[6px] border border-[#003366] text-[#003366] text-xs font-semibold hover:bg-gray-50"
+                                >
+                                  {isAdmin ? "Publish" : "Submit"}
+                                </button>
+                              )}
                             <button
                               onClick={() => handleDelete(product._id)}
                               disabled={loading}
@@ -588,9 +645,9 @@ const Products: React.FC = () => {
       {showConfirmModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
           <div className="bg-white rounded-lg w-[400px] p-6 shadow-lg">
-            <h2 className="text-lg font-semibold mb-4">Confirm Delete</h2>
+            <h2 className="text-lg font-semibold mb-4">Archive product</h2>
             <p className="text-sm text-gray-600 mb-6">
-              Are you sure you want to delete this product?
+              Archive this product? It's hidden from the store and kept for past orders.
             </p>
             <div className="flex justify-end gap-3">
               <button
@@ -603,7 +660,42 @@ const Products: React.FC = () => {
                 onClick={confirmDelete}
                 className="px-4 py-2 bg-red-600 text-white rounded-md text-sm hover:bg-red-700"
               >
-                Delete
+                Archive
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reject listing modal */}
+      {rejecting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="bg-white rounded-lg w-[420px] p-6 shadow-lg">
+            <h2 className="text-lg font-semibold mb-2">Reject listing</h2>
+            <p className="text-sm text-gray-600 mb-4">The seller is emailed this reason.</p>
+            <textarea
+              value={rejecting.reason}
+              onChange={(e) => setRejecting({ ...rejecting, reason: e.target.value })}
+              className="w-full h-28 p-3 border rounded-md text-sm mb-4"
+              placeholder="What needs to change?"
+            />
+            <div className="flex justify-end gap-3">
+              <button onClick={() => setRejecting(null)} className="px-4 py-2 border rounded-md text-sm">
+                Cancel
+              </button>
+              <button
+                disabled={rejecting.reason.trim().length < 3}
+                onClick={async () => {
+                  const { id, reason } = rejecting;
+                  setRejecting(null);
+                  await runListingAction(
+                    dispatch(rejectProduct({ id, reason: reason.trim() })).unwrap(),
+                    "Listing rejected; the seller was emailed."
+                  );
+                }}
+                className="px-4 py-2 bg-red-600 text-white rounded-md text-sm hover:bg-red-700 disabled:opacity-50"
+              >
+                Reject
               </button>
             </div>
           </div>

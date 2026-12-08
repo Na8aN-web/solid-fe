@@ -1,25 +1,37 @@
 import { Product } from "../products/types";
+import { ApiUser, UserRole } from "../auth/types";
+import { PaginationMeta } from "../api/axios";
 
-export interface User {
-  _id: string;
-  firstName: string;
-  lastName: string;
-  phoneNumber: string;
-  email: string;
-  companyName?: string;
-  role: string;
+export type User = ApiUser;
+
+/** PATCH /users/me: the email changes through POST /users/me/email instead. */
+export interface OwnProfileUpdate {
+  firstName?: string;
+  lastName?: string;
+  name?: string;
+  businessName?: string;
+  businessAddress?: string;
+  phoneNumber?: string;
 }
 
-export interface RecentlyViewedProduct {
-  productId: string;
+/** PATCH /users/:id (admin). */
+export interface AdminUserUpdate {
+  firstName?: string;
+  lastName?: string;
+  name?: string;
+  businessName?: string;
+  businessAddress?: string;
+  role?: UserRole | string;
+  isActive?: boolean;
 }
 
 export interface userState {
-  users: User[]; // for "get all users"
-  user: User | null; // for "get user by ID", "update user"
+  users: User[];
+  pagination: PaginationMeta | null;
+  user: User | null;
   loading: boolean;
-   userLoading: boolean,
+  userLoading: boolean;
   error: string | null;
-  totalUsers: number; // for "get total user count"
-  recentlyViewed: Product[]; // to track recently viewed users
+  totalUsers: number;
+  recentlyViewed: Product[];
 }

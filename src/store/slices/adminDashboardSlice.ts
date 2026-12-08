@@ -1,6 +1,20 @@
 // src/store/slices/adminDashboardSlice.ts
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
+import axiosInstance, {
+  PaginationMeta,
+  getApiErrorMessage,
+} from "../../services/api/axios";
+import {
+  formatNaira,
+  normalizeOrder,
+  normalizeOrders,
+  normalizeProduct,
+  normalizeProducts,
+  toKobo,
+  toNaira,
+} from "../../services/api/normalize";
+import { ApiUser } from "../../services/auth/types";
+import type { Product as CatalogProduct } from "../../services/products/types";
 
 // Types
 export interface DashboardMetrics {
@@ -8,6 +22,14 @@ export interface DashboardMetrics {
   totalCustomers: number;
   totalProducts: number;
   totalOrders: number;
+  paidOrders: number;
+  awaitingReview: {
+    kycs: number;
+    reviews: number;
+    listings: number;
+    refunds: number;
+  };
+  // The API gives no trends yet; kept at 0 for the cards.
   revenueChange: number;
   customersChange: number;
   productsChange: number;
@@ -15,47 +37,8 @@ export interface DashboardMetrics {
 }
 
 // USER
-export interface User {
-  _id: string;
-  firstName: string;
-  lastName: number;
-  phoneNumber: number;
-  email: number;
-  coompanyName: number;
-  role: string;
-  isActive?: boolean;
-}
+export type User = ApiUser;
 
-// Helpers to parse variable backend shapes safely
-function parseUsersList(data: any): User[] {
-  // Accept any of: {users: [...]}, {data:{users:[...]}}, or direct [...]
-  if (Array.isArray(data)) return data as User[];
-  if (Array.isArray(data?.users)) return data.users as User[];
-  if (Array.isArray(data?.data?.users)) return data.data.users as User[];
-  // If API returns a single user instead of a list by mistake
-  if (data && typeof data === "object" && data._id) return [data as User];
-  throw new Error("Invalid users payload");
-}
-
-function parseSingleUser(data: any): User {
-  // Accept any of: {user:{...}}, direct {...}
-  if (data?.user && data.user._id) return data.user as User;
-  if (data && data._id) return data as User;
-  throw new Error("Invalid user payload");
-}
-
-export interface Order {
-  id: string;
-  product: string;
-  buyer: string;
-  orderId: string;
-  amount: string;
-  status: "Delivered" | "Processing" | "Returned";
-  productImage?: string;
-  createdAt: string;
-}
-
-// Real admin order, per GET /orders/admin and PATCH /orders/admin/{id}
 export type OrderStatus =
   | "Pending"
   | "Processing"
@@ -63,37 +46,61 @@ export type OrderStatus =
   | "Delivered"
   | "Cancelled";
 
+/** A row of the dashboard's "recent orders" table. */
+export interface Order {
+  id: string;
+  product: string;
+  buyer: string;
+  orderId: string;
+  amount: string;
+  status: OrderStatus;
+  productImage?: string;
+  createdAt: string;
+}
+
+/** An order as normalizeOrder returns it: amounts in naira. */
 export interface AdminOrder {
   _id: string;
-  user: any;
+  user: string;
   orderItems: Array<{
-    product: any;
+    _id: string;
+    product: string;
+    seller?: string;
+    name: string;
+    partNumber?: string;
+    image?: string;
     quantity: number;
     price: number;
+    fulfilmentStatus?: OrderStatus;
   }>;
-  deliveryAddress?: any;
+  deliveryAddress?: string;
+  deliveryAddressSnapshot?: {
+    firstName?: string;
+    lastName?: string;
+    street?: string;
+    city?: string;
+    state?: string;
+  };
   shippingFee?: number;
   itemsPrice?: number;
   discount?: number;
   totalAmount: number;
-  paymentStatus?: "pending" | "paid" | "failed" | "flagged";
+  coupon?: string;
+  paymentStatus?: "pending" | "paid" | "failed" | "flagged" | "refunded";
+  invoiceNumber?: string;
+  expiresAt?: string;
   status: OrderStatus;
   createdAt: string;
 }
 
-function parseAdminOrdersList(data: any): AdminOrder[] {
-  if (Array.isArray(data)) return data as AdminOrder[];
-  if (Array.isArray(data?.orders)) return data.orders as AdminOrder[];
-  if (Array.isArray(data?.data?.orders)) return data.data.orders as AdminOrder[];
-  if (Array.isArray(data?.data)) return data.data as AdminOrder[];
-  throw new Error("Invalid orders payload");
-}
+export const getOrderBuyerName = (order: AdminOrder): string => {
+  const snap = order.deliveryAddressSnapshot;
+  const name = `${snap?.firstName ?? ""} ${snap?.lastName ?? ""}`.trim();
+  return name || (order.user ? order.user.slice(-8).toUpperCase() : "—");
+};
 
-function parseAdminOrder(data: any): AdminOrder {
-  if (data?.order && data.order._id) return data.order as AdminOrder;
-  if (data && data._id) return data as AdminOrder;
-  throw new Error("Invalid order payload");
-}
+export const getOrderRef = (order: AdminOrder): string =>
+  order.invoiceNumber || (order._id ? order._id.slice(-8).toUpperCase() : "—");
 
 export interface LowStockProduct {
   id: string;
@@ -103,110 +110,91 @@ export interface LowStockProduct {
   stockPercentage: number;
 }
 
-//Product type
-export interface Product {
-  _id: string;
-  name: string;
-  displayPrice: number;
-  regularPrice: number;
-  numReviews: number;
-  rating: number;
-  image: string;
-  categoryName: string;
-  brandName: string;
-  stock?: number;
-  quantity?: number;
-  minStock?: number;
-  department?: string;
-}
+/** Admin product rows: GET /products/manage, normalized. */
+export type Product = CatalogProduct;
 
-// Product creation interface
-export interface CreateProductData {
-  name: string;
-  briefDescription: string;
-  fullDescription: string;
-  images: string[];
-  description?: string;
-  partNumber?: string;
-  category: string;
-  department?: string;
-  brand: string;
-  vehicleType?: string;
-  weight?: number;
-  packageSize: {
-    length: number;
-    breadth: number;
-    width: number;
-  };
-  material?: string;
-  stockStatus: string;
-  quantityInStock: number;
-  units?: string;
-  sku?: string;
-  minStock: number;
-  regularPrice: number;
-  salesPrice: number;
-  discount?: number;
-  discountPrice?: number;
-  minOrderQuantity: number;
-  tieredPricingType: string;
-  tieredPricing: {
-    quantity: number;
-    price: number;
-  }[];
-  rating?: number;
-  numReviews?: number;
-  isFeatured?: boolean;
-  isNewArrival?: boolean;
-  isDealOfTheDay?: boolean;
-  createdBy: string;
-  store?: string;
-}
-
-export interface BackendProduct {
-  _id: string;
-  store?: string;
-  name: string;
+/**
+ * The product form's values, prices in naira: addProduct and updateProduct
+ * convert them to kobo and send multipart.
+ */
+export interface ProductFormValues {
+  name?: string;
   briefDescription?: string;
   fullDescription?: string;
-  images: string[];
-  description?: string;
   partNumber?: string;
-  category: string; // id
-  department?: string; // id
-  brand: string; // id
-  vehicleType?: string; // id
+  category?: string;
+  department?: string;
+  brand?: string;
+  vehicleType?: string;
+  fitments?: {
+    maker: string;
+    model: string;
+    engine?: string;
+    yearFrom: number;
+    yearTo: number;
+  }[];
   weight?: number;
-  packageSize?: { length: number; breadth: number; width: number };
+  packageSize?: { length?: number; width?: number; height?: number };
   material?: string;
-  stockStatus?: string;
   quantityInStock?: number;
   units?: string;
   sku?: string;
   minStock?: number;
-  regularPrice: number;
-  salesPrice: number;
+  regularPrice?: number;
+  salesPrice?: number;
   discount?: number;
-  discountPrice?: number;
   minOrderQuantity?: number;
-  tieredPricingType?: string;
+  tieredPricingType?: "Fixed" | "Dynamic";
   tieredPricing?: { quantity: number; price: number }[];
-  rating?: number;
-  numReviews?: number;
   isFeatured?: boolean;
   isNewArrival?: boolean;
   isDealOfTheDay?: boolean;
-  createdBy?: string;
-  createdAt?: string;
-  updatedAt?: string;
+  draft?: boolean;
 }
 
-// Category creation interface
+export interface ProductSubmission {
+  values: ProductFormValues;
+  /** New images (up to 5 in all). */
+  images?: File[];
+  /** On update: the current image URLs to keep, in order. */
+  keepImages?: string[];
+}
+
+const PRICE_FIELDS = ["regularPrice", "salesPrice"] as const;
+
+/** Naira form values → the API's multipart body (kobo, JSON for arrays). */
+export const buildProductFormData = ({ values, images, keepImages }: ProductSubmission) => {
+  const body: Record<string, unknown> = { ...values };
+  PRICE_FIELDS.forEach((key) => {
+    if (body[key] !== undefined && body[key] !== null && body[key] !== "") {
+      body[key] = toKobo(Number(body[key]));
+    }
+  });
+  if (values.tieredPricing) {
+    body.tieredPricing = values.tieredPricing.map((tier) => ({
+      quantity: Number(tier.quantity),
+      price: toKobo(Number(tier.price)),
+    }));
+  }
+
+  const form = new FormData();
+  Object.entries(body).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === "") return;
+    if (typeof value === "object") {
+      form.append(key, JSON.stringify(value));
+    } else {
+      form.append(key, String(value));
+    }
+  });
+  if (keepImages) form.append("keepImages", JSON.stringify(keepImages));
+  (images || []).forEach((file) => form.append("images", file));
+  return form;
+};
+
 export interface CreateProductCategory {
   name: string;
 }
 
-// Category interface
 export interface ProductCategory {
   _id: string;
   name: string;
@@ -214,12 +202,10 @@ export interface ProductCategory {
   updatedAt: string;
 }
 
-// Brand creation interface
 export interface CreateProductBrand {
   name: string;
 }
 
-// Brand interface
 export interface ProductBrand {
   _id: string;
   name: string;
@@ -227,12 +213,10 @@ export interface ProductBrand {
   updatedAt: string;
 }
 
-// Vehicle creation interface
 export interface CreateProductVehicleType {
   name: string;
 }
 
-// Vehicle interface
 export interface ProductVehicleType {
   _id: string;
   name: string;
@@ -244,43 +228,11 @@ export interface CreateProductDepartment {
   name: string;
 }
 
-// Vehicle interface
 export interface ProductDepartment {
   _id: string;
   name: string;
   createdAt: string;
   updatedAt: string;
-}
-
-// API Response Types (matching Swagger)
-interface ProductsResponse {
-  products: Product[];
-}
-
-interface CategoriesResponse {
-  categories: ProductCategory[];
-}
-interface CategoryCreateResponse {
-  category: ProductCategory;
-}
-interface BrandsResponse {
-  brands: ProductBrand[];
-}
-interface BrandCreateResponse {
-  brand: ProductBrand;
-}
-interface VehiclesResponse {
-  vehicles: ProductVehicleType[];
-}
-interface VehicleCreateResponse {
-  vehicle: ProductVehicleType;
-}
-
-interface DepartmentsResponse {
-  departments: ProductDepartment[];
-}
-interface DepartmentCreateResponse {
-  department: ProductDepartment;
 }
 
 export interface AdminDashboardState {
@@ -289,8 +241,11 @@ export interface AdminDashboardState {
   userDetails: User | null;
   recentOrders: Order[];
   adminOrders: AdminOrder[];
+  adminOrdersPagination: PaginationMeta | null;
   lowStockProducts: LowStockProduct[];
   products: Product[];
+  productsPagination: PaginationMeta | null;
+  selectedProduct: Product | null;
   categories: ProductCategory[];
   brands: ProductBrand[];
   vehicles: ProductVehicleType[];
@@ -358,8 +313,11 @@ const initialState: AdminDashboardState = {
   metrics: null,
   recentOrders: [],
   adminOrders: [],
+  adminOrdersPagination: null,
   lowStockProducts: [],
   products: [],
+  productsPagination: null,
+  selectedProduct: null,
   categories: [],
   brands: [],
   vehicles: [],
@@ -425,813 +383,395 @@ const initialState: AdminDashboardState = {
   },
 };
 
+const fail = (fallback: string) => (error: unknown) =>
+  getApiErrorMessage(error, fallback);
+
 // Async Thunks
-// GET /admin/dashboard/summary -> { totalUsers, totalProducts, totalOrders, totalRevenue }
-export const fetchDashboardMetrics = createAsyncThunk(
-  "adminDashboard/fetchMetrics",
-  async (_, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.get<{
-        totalUsers: number;
-        totalProducts: number;
-        totalOrders: number;
-        totalRevenue: number;
-      }>("/admin/dashboard/summary");
 
-      const { totalUsers, totalProducts, totalOrders, totalRevenue } =
-        response.data;
-
-      // No change/trend figures are provided by this endpoint yet.
-      const metrics: DashboardMetrics = {
-        totalRevenue: totalRevenue || 0,
-        totalCustomers: totalUsers || 0,
-        totalProducts: totalProducts || 0,
-        totalOrders: totalOrders || 0,
-        revenueChange: 0,
-        customersChange: 0,
-        productsChange: 0,
-        ordersChange: 0,
-      };
-
-      return metrics;
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue(
-        "Failed to fetch dashboard metrics. Please try again."
-      );
-    }
+/** GET /admin/dashboard/summary: revenue comes in kobo. */
+export const fetchDashboardMetrics = createAsyncThunk<
+  DashboardMetrics,
+  void,
+  { rejectValue: string }
+>("adminDashboard/fetchMetrics", async (_, { rejectWithValue }) => {
+  try {
+    const { data } = await axiosInstance.get("/admin/dashboard/summary");
+    return {
+      totalRevenue: toNaira(data.totalRevenue || 0),
+      totalCustomers: data.totalUsers || 0,
+      totalProducts: data.totalProducts || 0,
+      totalOrders: data.totalOrders || 0,
+      paidOrders: data.paidOrders || 0,
+      awaitingReview: {
+        kycs: data.awaitingReview?.kycs || 0,
+        reviews: data.awaitingReview?.reviews || 0,
+        listings: data.awaitingReview?.listings || 0,
+        refunds: data.awaitingReview?.refunds || 0,
+      },
+      revenueChange: 0,
+      customersChange: 0,
+      productsChange: 0,
+      ordersChange: 0,
+    };
+  } catch (error) {
+    return rejectWithValue(fail("Failed to fetch dashboard metrics.")(error));
   }
-);
+});
 
-export const fetchRecentOrders = createAsyncThunk(
+/** The five newest orders, for the dashboard. */
+export const fetchRecentOrders = createAsyncThunk<Order[], void, { rejectValue: string }>(
   "adminDashboard/fetchRecentOrders",
   async (_, { rejectWithValue }) => {
     try {
-      // Note: You might need to create an orders endpoint or admin-specific orders endpoint
-      // The current API doesn't seem to have orders endpoints based on the Swagger
-      // You may need to add endpoints like:
-      // - GET /orders?limit=10&sort=-createdAt
-      // - GET /admin/orders/recent
-
-      // For now, using mock data structure that matches your Order interface
-      const mockOrders: Order[] = [
-        {
-          id: "1",
-          product: "Toyota Brain Box 2016",
-          buyer: "John Doe",
-          orderId: "2563823270",
-          amount: "₦250,000.00",
-          status: "Delivered",
-          createdAt: new Date().toISOString(),
-        },
-        {
-          id: "2",
-          product: "Honda Parts Kit",
-          buyer: "Jane Smith",
-          orderId: "2563823271",
-          amount: "₦180,000.00",
-          status: "Processing",
-          createdAt: new Date().toISOString(),
-        },
-        {
-          id: "3",
-          product: "Mercedes Engine",
-          buyer: "Mike Johnson",
-          orderId: "2563823272",
-          amount: "₦420,000.00",
-          status: "Delivered",
-          createdAt: new Date().toISOString(),
-        },
-      ];
-
-      return mockOrders;
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue(
-        "Failed to fetch recent orders. Please try again."
-      );
+      const response = await axiosInstance.get("/orders", { params: { limit: 5 } });
+      const orders = normalizeOrders(response.data) as AdminOrder[];
+      return orders.map((order) => {
+        const first = order.orderItems?.[0];
+        const more = (order.orderItems?.length ?? 1) - 1;
+        return {
+          id: order._id,
+          product: first ? `${first.name}${more > 0 ? ` +${more} more` : ""}` : "—",
+          productImage: first?.image,
+          buyer: getOrderBuyerName(order),
+          orderId: getOrderRef(order),
+          amount: formatNaira(order.totalAmount),
+          status: order.status,
+          createdAt: order.createdAt,
+        };
+      });
+    } catch (error) {
+      return rejectWithValue(fail("Failed to fetch recent orders.")(error));
     }
   }
 );
 
-// GET /orders/admin -> all orders (admin only)
+export interface AdminOrdersQuery {
+  page?: number;
+  limit?: number;
+  status?: OrderStatus;
+  paymentStatus?: AdminOrder["paymentStatus"];
+  from?: string;
+  to?: string;
+}
+
+/** GET /orders (admin): newest first, paginated. */
 export const fetchAdminOrders = createAsyncThunk<
-  AdminOrder[],
-  void,
+  { orders: AdminOrder[]; pagination: PaginationMeta | null },
+  AdminOrdersQuery | void,
   { rejectValue: string }
->("adminDashboard/fetchAdminOrders", async (_, { rejectWithValue }) => {
+>("adminDashboard/fetchAdminOrders", async (query, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.get("/orders/admin");
-    return parseAdminOrdersList(response.data);
-  } catch (error: any) {
-    return rejectWithValue(
-      error.response?.data?.message ||
-        error.response?.data?.error ||
-        "Failed to fetch orders."
-    );
+    const response = await axiosInstance.get("/orders", {
+      params: { limit: 100, ...(query || {}) },
+    });
+    return {
+      orders: normalizeOrders(response.data) as AdminOrder[],
+      pagination: response.meta?.pagination ?? null,
+    };
+  } catch (error) {
+    return rejectWithValue(fail("Failed to fetch orders.")(error));
   }
 });
 
-// PATCH /orders/{id}/delivery-status -> update delivery status (admin/wholesaler)
+/**
+ * Move a paid order on: PATCH /orders/:id/fulfilment for Processing, Shipped
+ * and Delivered; POST /orders/:id/cancel for Cancelled. An order can't go
+ * back to Pending.
+ */
 export const updateOrderStatus = createAsyncThunk<
   AdminOrder,
-  { id: string; status: OrderStatus },
+  { id: string; status: OrderStatus; note?: string },
   { rejectValue: string }
->(
-  "adminDashboard/updateOrderStatus",
-  async ({ id, status }, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.patch(
-        `/orders/${id}/delivery-status`,
-        { deliveryStatus: status }
-      );
-      return parseAdminOrder(response.data);
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message ||
-          error.response?.data?.error ||
-          "Failed to update order status."
-      );
+>("adminDashboard/updateOrderStatus", async ({ id, status, note }, { rejectWithValue }) => {
+  try {
+    if (status === "Pending") {
+      return rejectWithValue("An order can't be moved back to Pending.");
     }
+    const response =
+      status === "Cancelled"
+        ? await axiosInstance.post(`/orders/${id}/cancel`, note ? { reason: note } : {})
+        : await axiosInstance.patch(`/orders/${id}/fulfilment`, {
+            fulfilmentStatus: status,
+            ...(note ? { note } : {}),
+          });
+    return normalizeOrder(response.data) as AdminOrder;
+  } catch (error) {
+    return rejectWithValue(fail("Failed to update order status.")(error));
   }
-);
+});
 
-export const fetchLowStockProducts = createAsyncThunk(
-  "adminDashboard/fetchLowStockProducts",
-  async (_, { rejectWithValue }) => {
-    try {
-      // Fetch products - using the correct response structure from Swagger
-      const response = await axiosInstance.get<ProductsResponse>("/products");
-
-      // Handle both possible response structures
-      const products = response.data.products || response.data || [];
-
-      if (!Array.isArray(products)) {
-        throw new Error("Invalid products data received");
-      }
-
-      // Filter products with low stock
-      const lowStockProducts: LowStockProduct[] = products
-        .filter((product) => {
-          const currentStock = product.stock || product.quantity || 0;
-          const minStockLevel = product.minStock || 20;
-          return currentStock <= minStockLevel && currentStock > 0; // Only show products that exist but are low
-        })
-        .map((product) => {
-          const currentStock = product.stock || product.quantity || 0;
-          const minStockLevel = product.minStock || 20;
-
-          return {
-            id: product._id,
-            name: product.name,
-            currentStock,
-            minStockLevel,
-            stockPercentage: Math.round((currentStock / minStockLevel) * 100),
-          };
-        })
-        .sort((a, b) => a.stockPercentage - b.stockPercentage) // Sort by lowest stock percentage first
-        .slice(0, 5); // Limit to 5 items
-
-      return lowStockProducts;
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue(
-        "Failed to fetch low stock products. Please try again."
-      );
-    }
-  }
-);
-
-// GET /users  ->  { users: User[] }
-export const fetchAllUsers = createAsyncThunk<
-  User[],
+/**
+ * GET /products/manage lists stock status, not quantities: this shows the
+ * products that are out of stock.
+ */
+export const fetchLowStockProducts = createAsyncThunk<
+  LowStockProduct[],
   void,
   { rejectValue: string }
->("adminDashboard/fetchAllUsers", async (_: void, { rejectWithValue }) => {
+>("adminDashboard/fetchLowStockProducts", async (_, { rejectWithValue }) => {
   try {
-    const res = await axiosInstance.get("/users");
-    const users = parseUsersList(res.data);
-    return users;
-  } catch (err: any) {
-    const msg =
-      err?.response?.data?.message ||
-      err?.response?.data?.error ||
-      err?.message ||
-      "Failed to fetch users.";
-    return rejectWithValue(msg);
+    const response = await axiosInstance.get("/products/manage", {
+      params: { limit: 100, listingStatus: "published" },
+    });
+    return normalizeProducts(response.data)
+      .filter((product) => product.stockStatus === "Out of Stock")
+      .slice(0, 5)
+      .map((product) => ({
+        id: product._id,
+        name: product.name,
+        currentStock: 0,
+        minStockLevel: 0,
+        stockPercentage: 0,
+      }));
+  } catch (error) {
+    return rejectWithValue(fail("Failed to fetch low stock products.")(error));
   }
 });
 
-// GET /users/:id  ->  { user: User } (or just the user)
-export const fetchUserById = createAsyncThunk<
-  User,
-  string,
+/** GET /products/manage: every product, whatever its status (admin). */
+export const fetchManagedProducts = createAsyncThunk<
+  { products: Product[]; pagination: PaginationMeta | null },
+  { page?: number; limit?: number; q?: string; listingStatus?: string; archived?: boolean } | void,
   { rejectValue: string }
->("adminDashboard/fetchUserById", async (id, { rejectWithValue }) => {
+>("adminDashboard/fetchManagedProducts", async (query, { rejectWithValue }) => {
   try {
-    const res = await axiosInstance.get(`/users/${id}`);
-    const user = parseSingleUser(res.data);
-    return user;
-  } catch (err: any) {
-    const msg =
-      err?.response?.data?.message ||
-      err?.response?.data?.error ||
-      err?.message ||
-      "Failed to fetch user.";
-    return rejectWithValue(msg);
+    const params: Record<string, unknown> = { limit: 100, ...(query || {}) };
+    if (typeof params.q === "string" && params.q.trim().length < 2) delete params.q;
+    const response = await axiosInstance.get("/products/manage", { params });
+    return {
+      products: normalizeProducts(response.data),
+      pagination: response.meta?.pagination ?? null,
+    };
+  } catch (error) {
+    return rejectWithValue(fail("Failed to fetch products.")(error));
   }
 });
 
-// PATCH /users/{id} -> admin updates a user's role and/or active status.
-// Only `role` and `isActive` are accepted by the backend; other fields are ignored.
-export const updateUserAccount = createAsyncThunk<
-  Partial<User> & { _id: string },
-  { id: string; role?: string; isActive?: boolean },
+/** POST /products/:id/publish (admin): the seller is emailed. */
+export const publishProduct = createAsyncThunk<Product, string, { rejectValue: string }>(
+  "adminDashboard/publishProduct",
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await axiosInstance.post(`/products/${id}/publish`);
+      return normalizeProduct(res.data);
+    } catch (error) {
+      return rejectWithValue(fail("Failed to publish the product.")(error));
+    }
+  }
+);
+
+/** POST /products/:id/reject (admin), with the reason the seller is emailed. */
+export const rejectProduct = createAsyncThunk<
+  Product,
+  { id: string; reason: string },
+  { rejectValue: string }
+>("adminDashboard/rejectProduct", async ({ id, reason }, { rejectWithValue }) => {
+  try {
+    const res = await axiosInstance.post(`/products/${id}/reject`, { reason });
+    return normalizeProduct(res.data);
+  } catch (error) {
+    return rejectWithValue(fail("Failed to reject the product.")(error));
+  }
+});
+
+/** POST /products/:id/submit: a draft or rejected product goes to review. */
+export const submitProduct = createAsyncThunk<Product, string, { rejectValue: string }>(
+  "adminDashboard/submitProduct",
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await axiosInstance.post(`/products/${id}/submit`);
+      return normalizeProduct(res.data);
+    } catch (error) {
+      return rejectWithValue(fail("Failed to submit the product.")(error));
+    }
+  }
+);
+
+/** POST /products/:id/restore: un-archive. */
+export const restoreProduct = createAsyncThunk<Product, string, { rejectValue: string }>(
+  "adminDashboard/restoreProduct",
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await axiosInstance.post(`/products/${id}/restore`);
+      return normalizeProduct(res.data);
+    } catch (error) {
+      return rejectWithValue(fail("Failed to restore the product.")(error));
+    }
+  }
+);
+
+/** GET /users (admin). */
+export const fetchAllUsers = createAsyncThunk<
+  User[],
+  { role?: string } | void,
   { rejectValue: string }
 >(
-  "adminDashboard/updateUserAccount",
-  async ({ id, ...data }, { rejectWithValue }) => {
+  "adminDashboard/fetchAllUsers",
+  async (params, { rejectWithValue }) => {
     try {
-      const res = await axiosInstance.patch(`/users/${id}`, data);
-      return parseSingleUser(res.data);
-    } catch (err: any) {
-      const msg =
-        err?.response?.data?.errors?.[0]?.message ||
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        "Failed to update user.";
-      return rejectWithValue(msg);
+      const res = await axiosInstance.get<User[]>("/users", {
+        params: { limit: 100, ...(params || {}) },
+      });
+      return Array.isArray(res.data) ? res.data : [];
+    } catch (error) {
+      return rejectWithValue(fail("Failed to fetch users.")(error));
     }
   }
 );
 
-// fetch categories thunk
-export const fetchAllCategories = createAsyncThunk(
-  "adminDashboard/categories",
-  async (_, { rejectWithValue }) => {
+export const fetchUserById = createAsyncThunk<User, string, { rejectValue: string }>(
+  "adminDashboard/fetchUserById",
+  async (id, { rejectWithValue }) => {
     try {
-      const res = await axiosInstance.get<
-        CategoriesResponse | ProductCategory[]
-      >("/categories");
-
-      const categories: ProductCategory[] = Array.isArray(res.data)
-        ? res.data
-        : res.data.categories;
-
-      if (!Array.isArray(categories)) {
-        throw new Error("Invalid categories data received");
-      }
-      return categories;
-    } catch (error: any) {
-      if (error.response?.data?.message)
-        return rejectWithValue(error.response.data.message);
-      if (error.response?.data?.error)
-        return rejectWithValue(error.response.data.error);
-      return rejectWithValue("Failed to fetch categories. Please try again.");
+      const res = await axiosInstance.get<User>(`/users/${id}`);
+      return res.data;
+    } catch (error) {
+      return rejectWithValue(fail("Failed to fetch user.")(error));
     }
   }
 );
 
-// fetch brands thunk
-export const fetchAllBrands = createAsyncThunk(
-  "adminDashboard/brands",
-  async (_, { rejectWithValue }) => {
-    try {
-      const res = await axiosInstance.get<BrandsResponse | ProductBrand[]>(
-        "/brands"
-      );
-
-      const brands: ProductBrand[] = Array.isArray(res.data)
-        ? res.data
-        : res.data.brands;
-
-      if (!Array.isArray(brands)) {
-        throw new Error("Invalid brands data received");
-      }
-      return brands;
-    } catch (error: any) {
-      if (error.response?.data?.message)
-        return rejectWithValue(error.response.data.message);
-      if (error.response?.data?.error)
-        return rejectWithValue(error.response.data.error);
-      return rejectWithValue("Failed to fetch categories. Please try again.");
-    }
+/** PATCH /users/:id (admin): role and/or active state. */
+export const updateUserAccount = createAsyncThunk<
+  User,
+  {
+    id: string;
+    role?: string;
+    isActive?: boolean;
+    // A role change needs the new role's fields (name for Wholesaler, ...).
+    firstName?: string;
+    lastName?: string;
+    name?: string;
+    businessName?: string;
+  },
+  { rejectValue: string }
+>("adminDashboard/updateUserAccount", async ({ id, ...data }, { rejectWithValue }) => {
+  try {
+    const res = await axiosInstance.patch<User>(`/users/${id}`, data);
+    return res.data;
+  } catch (error) {
+    return rejectWithValue(fail("Failed to update user.")(error));
   }
-);
+});
 
-export const fetchAllVehiclesType = createAsyncThunk(
-  "adminDashboard/vehicle-types",
-  async (_, { rejectWithValue }) => {
+const listThunk = <T>(type: string, path: string, label: string) =>
+  createAsyncThunk<T[], void, { rejectValue: string }>(type, async (_, { rejectWithValue }) => {
     try {
-      const res = await axiosInstance.get<
-        VehiclesResponse | ProductVehicleType[]
-      >("/vehicle-types");
-
-      const vehicles: ProductVehicleType[] = Array.isArray(res.data)
-        ? res.data
-        : res.data.vehicles;
-
-      if (!Array.isArray(vehicles)) {
-        throw new Error("Invalid vehicles data received");
-      }
-      return vehicles;
-    } catch (error: any) {
-      if (error.response?.data?.message)
-        return rejectWithValue(error.response.data.message);
-      if (error.response?.data?.error)
-        return rejectWithValue(error.response.data.error);
-      return rejectWithValue("Failed to fetch vehicles. Please try again.");
+      const res = await axiosInstance.get<T[]>(path);
+      return Array.isArray(res.data) ? res.data : [];
+    } catch (error) {
+      return rejectWithValue(fail(`Failed to fetch ${label}.`)(error));
     }
-  }
-);
+  });
 
-export const fetchAllDepartments = createAsyncThunk(
-  "adminDashboard/departments",
-  async (_, { rejectWithValue }) => {
+const createThunk = <T, A>(type: string, path: string, label: string) =>
+  createAsyncThunk<T, A, { rejectValue: string }>(type, async (body, { rejectWithValue }) => {
     try {
-      const res = await axiosInstance.get<
-        DepartmentsResponse | ProductDepartment[]
-      >("/departments");
-
-      const departments: ProductDepartment[] = Array.isArray(res.data)
-        ? res.data
-        : res.data.departments;
-
-      if (!Array.isArray(departments)) {
-        throw new Error("Invalid departments data received");
-      }
-      return departments;
-    } catch (error: any) {
-      if (error.response?.data?.message)
-        return rejectWithValue(error.response.data.message);
-      if (error.response?.data?.error)
-        return rejectWithValue(error.response.data.error);
-      return rejectWithValue("Failed to fetch departments. Please try again.");
+      const res = await axiosInstance.post<T>(path, body);
+      return res.data;
+    } catch (error) {
+      return rejectWithValue(fail(`Failed to add ${label}.`)(error));
     }
-  }
-);
+  });
 
-export const addProductCategory = createAsyncThunk(
-  "adminDashboard/addProductCategory",
-  async (categoryData: CreateProductCategory, { rejectWithValue }) => {
+const updateThunk = <T>(type: string, path: string, label: string) =>
+  createAsyncThunk<T, { id: string; data: { name?: string } }, { rejectValue: string }>(
+    type,
+    async ({ id, data }, { rejectWithValue }) => {
+      try {
+        const res = await axiosInstance.put<T>(`${path}/${id}`, data);
+        return res.data;
+      } catch (error) {
+        return rejectWithValue(fail(`Failed to update ${label}.`)(error));
+      }
+    }
+  );
+
+const deleteThunk = (type: string, path: string, label: string) =>
+  createAsyncThunk<string, string, { rejectValue: string }>(type, async (id, { rejectWithValue }) => {
     try {
-      // Make POST request to create category
-      const response = await axiosInstance.post<CategoryCreateResponse>(
-        "/categories",
-        categoryData
-      );
-
-      return response.data.category; // Return the created category
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to add category. Please try again.");
+      await axiosInstance.delete(`${path}/${id}`);
+      return id;
+    } catch (error) {
+      return rejectWithValue(fail(`Failed to delete ${label}.`)(error));
     }
-  }
-);
+  });
 
-export const addProductBrand = createAsyncThunk(
-  "adminDashboard/addProductBrand",
-  async (brandData: CreateProductBrand, { rejectWithValue }) => {
-    try {
-      // Make POST request to create category
-      const response = await axiosInstance.post<BrandCreateResponse>(
-        "/brands",
-        brandData
-      );
+export const fetchAllCategories = listThunk<ProductCategory>("adminDashboard/categories", "/categories", "categories");
+export const fetchAllBrands = listThunk<ProductBrand>("adminDashboard/brands", "/brands", "brands");
+export const fetchAllVehiclesType = listThunk<ProductVehicleType>("adminDashboard/vehicle-types", "/vehicle-types", "vehicle types");
+export const fetchAllDepartments = listThunk<ProductDepartment>("adminDashboard/departments", "/departments", "departments");
 
-      return response.data.brand; // Return the created brand
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to add brand. Please try again.");
-    }
-  }
-);
+export const addProductCategory = createThunk<ProductCategory, CreateProductCategory>("adminDashboard/addProductCategory", "/categories", "category");
+export const addProductBrand = createThunk<ProductBrand, CreateProductBrand>("adminDashboard/addProductBrand", "/brands", "brand");
+export const addProductVehicleType = createThunk<ProductVehicleType, CreateProductVehicleType>("adminDashboard/addProductVehicleType", "/vehicle-types", "vehicle type");
+export const addProductDepartment = createThunk<ProductDepartment, CreateProductDepartment>("adminDashboard/addProductDepartment", "/departments", "department");
 
-export const addProductVehicleType = createAsyncThunk(
-  "adminDashboard/addProductVehicleType",
-  async (vehicleData: CreateProductVehicleType, { rejectWithValue }) => {
-    try {
-      // Make POST request to create category
-      const response = await axiosInstance.post<VehicleCreateResponse>(
-        "/vehicle-types",
-        vehicleData
-      );
-
-      return response.data.vehicle;
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to add vehicle. Please try again.");
-    }
-  }
-);
-
-export const addProductDepartment = createAsyncThunk(
-  "adminDashboard/addProductDepartment",
-  async (departmentData: CreateProductDepartment, { rejectWithValue }) => {
-    try {
-      // Make POST request to create department
-      const response = await axiosInstance.post<DepartmentCreateResponse>(
-        "/departments",
-        departmentData
-      );
-
-      return response.data.department;
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to add department. Please try again.");
-    }
-  }
-);
-
-// Helper: unwrap either { category: {...} } or plain {...}
-// function extractCategory(data: any): ProductCategory | null {
-//   const c = data?.category ?? data?.data?.category ?? data?.data ?? data;
-//   return c && typeof c._id === "string" && typeof c.name === "string"
-//     ? c
-//     : null;
-// }
-
-// update product category
 export interface UpdateProductCategory {
   name?: string;
 }
-// UPDATE category
-export const updateProductCategory = createAsyncThunk<
-  ProductCategory,
-  { id: string; data: UpdateProductCategory },
-  { rejectValue: string }
->(
-  "adminDashboard/updateProductCategory",
-  async ({ id, data }, { rejectWithValue }) => {
-    try {
-      const res = await axiosInstance.put(`/categories/${id}`, data);
-      const category = res.data;
-      if (!category) return rejectWithValue("Invalid category payload");
-      return category;
-    } catch (err: any) {
-      if (err.response?.data?.message)
-        return rejectWithValue(err.response.data.message);
-      if (err.response?.data?.error)
-        return rejectWithValue(err.response.data.error);
-      return rejectWithValue("Failed to update category.");
-    }
-  }
-);
-
-export const deleteProductCategory = createAsyncThunk<
-  string, // we return the deleted id
-  string, // id
-  { rejectValue: string }
->("adminDashboard/deleteProductCategory", async (id, { rejectWithValue }) => {
-  try {
-    await axiosInstance.delete(`/categories/${id}`);
-    return id;
-  } catch (err: any) {
-    if (err.response?.data?.message)
-      return rejectWithValue(err.response.data.message);
-    if (err.response?.data?.error)
-      return rejectWithValue(err.response.data.error);
-    return rejectWithValue("Failed to delete category.");
-  }
-});
-
-// update product brand
 export interface UpdateProductBrand {
   name?: string;
 }
-// UPDATE brand
-export const updateProductBrand = createAsyncThunk<
-  ProductBrand,
-  { id: string; data: UpdateProductBrand },
-  { rejectValue: string }
->(
-  "adminDashboard/updateProductBrand",
-  async ({ id, data }, { rejectWithValue }) => {
-    try {
-      const res = await axiosInstance.put(`/brands/${id}`, data);
-      const brand = res.data;
-      if (!brand) return rejectWithValue("Invalid brand payload");
-      return brand;
-    } catch (err: any) {
-      if (err.response?.data?.message)
-        return rejectWithValue(err.response.data.message);
-      if (err.response?.data?.error)
-        return rejectWithValue(err.response.data.error);
-      return rejectWithValue("Failed to update brand.");
-    }
-  }
-);
-
-export const deleteProductBrand = createAsyncThunk<
-  string, // we return the deleted id
-  string, // id
-  { rejectValue: string }
->("adminDashboard/deleteProductBrand", async (id, { rejectWithValue }) => {
-  try {
-    await axiosInstance.delete(`/brands/${id}`);
-    return id;
-  } catch (err: any) {
-    if (err.response?.data?.message)
-      return rejectWithValue(err.response.data.message);
-    if (err.response?.data?.error)
-      return rejectWithValue(err.response.data.error);
-    return rejectWithValue("Failed to delete brand.");
-  }
-});
-
-// update product vehicle type
 export interface UpdateProductVehicleType {
   name?: string;
 }
-// UPDATE vehicle type
-export const updateProductVehicleType = createAsyncThunk<
-  ProductVehicleType,
-  { id: string; data: UpdateProductVehicleType },
-  { rejectValue: string }
->(
-  "adminDashboard/updateProductVehicleType",
-  async ({ id, data }, { rejectWithValue }) => {
-    try {
-      const res = await axiosInstance.put(`/vehicle-types/${id}`, data);
-      const vehicle = res.data;
-      if (!vehicle) return rejectWithValue("Invalid vehicle-type payload");
-      return vehicle;
-    } catch (err: any) {
-      if (err.response?.data?.message)
-        return rejectWithValue(err.response.data.message);
-      if (err.response?.data?.error)
-        return rejectWithValue(err.response.data.error);
-      return rejectWithValue("Failed to update vehicle-type.");
-    }
-  }
-);
-
-export const deleteProductVehicleType = createAsyncThunk<
-  string, // we return the deleted id
-  string, // id
-  { rejectValue: string }
->(
-  "adminDashboard/deleteProductVehicleType",
-  async (id, { rejectWithValue }) => {
-    try {
-      await axiosInstance.delete(`/vehicle-types/${id}`);
-      return id;
-    } catch (err: any) {
-      if (err.response?.data?.message)
-        return rejectWithValue(err.response.data.message);
-      if (err.response?.data?.error)
-        return rejectWithValue(err.response.data.error);
-      return rejectWithValue("Failed to delete vehicle-type.");
-    }
-  }
-);
-
-// update product vehicle type
 export interface UpdateProductDepartment {
   name?: string;
 }
-// UPDATE department
-export const updateProductDepartment = createAsyncThunk<
-  ProductDepartment,
-  { id: string; data: UpdateProductDepartment },
-  { rejectValue: string }
->(
-  "adminDashboard/updateProductDepartment",
-  async ({ id, data }, { rejectWithValue }) => {
+
+export const updateProductCategory = updateThunk<ProductCategory>("adminDashboard/updateProductCategory", "/categories", "category");
+export const updateProductBrand = updateThunk<ProductBrand>("adminDashboard/updateProductBrand", "/brands", "brand");
+export const updateProductVehicleType = updateThunk<ProductVehicleType>("adminDashboard/updateProductVehicleType", "/vehicle-types", "vehicle type");
+export const updateProductDepartment = updateThunk<ProductDepartment>("adminDashboard/updateProductDepartment", "/departments", "department");
+
+export const deleteProductCategory = deleteThunk("adminDashboard/deleteProductCategory", "/categories", "category");
+export const deleteProductBrand = deleteThunk("adminDashboard/deleteProductBrand", "/brands", "brand");
+export const deleteProductVehicleType = deleteThunk("adminDashboard/deleteProductVehicleType", "/vehicle-types", "vehicle type");
+export const deleteProductDepartment = deleteThunk("adminDashboard/deleteProductDepartment", "/departments", "department");
+
+/** DELETE /products/:id archives the product (kept for orders). */
+export const deleteProduct = deleteThunk("adminDashboard/deleteProduct", "/products", "product");
+
+/** POST /products: an admin's is published straight away. */
+export const addProduct = createAsyncThunk<Product, ProductSubmission, { rejectValue: string }>(
+  "adminDashboard/addProduct",
+  async (submission, { rejectWithValue }) => {
     try {
-      const res = await axiosInstance.put(`/departments/${id}`, data);
-      const department = res.data;
-      if (!department)
-        return rejectWithValue("Invalid department-type payload");
-      return department;
-    } catch (err: any) {
-      if (err.response?.data?.message)
-        return rejectWithValue(err.response.data.message);
-      if (err.response?.data?.error)
-        return rejectWithValue(err.response.data.error);
-      return rejectWithValue("Failed to update department.");
+      const res = await axiosInstance.post("/products", buildProductFormData(submission));
+      return normalizeProduct(res.data);
+    } catch (error) {
+      return rejectWithValue(fail("Failed to add product.")(error));
     }
   }
 );
 
-export const deleteProductDepartment = createAsyncThunk<
-  string, // we return the deleted id
-  string, // id
+/** GET /products/:id, prices in naira for the edit form. */
+export const fetchProductById = createAsyncThunk<Product, string, { rejectValue: string }>(
+  "adminDashboard/fetchProductById",
+  async (id, { rejectWithValue }) => {
+    try {
+      const response = await axiosInstance.get(`/products/${id}`);
+      return normalizeProduct(response.data);
+    } catch (error) {
+      return rejectWithValue(fail("Failed to fetch product.")(error));
+    }
+  }
+);
+
+/** PATCH /products/:id: only the fields sent change. */
+export const updateProduct = createAsyncThunk<
+  Product,
+  { id: string } & ProductSubmission,
   { rejectValue: string }
->("adminDashboard/deleteProductDepartment", async (id, { rejectWithValue }) => {
+>("adminDashboard/updateProduct", async ({ id, ...submission }, { rejectWithValue }) => {
   try {
-    await axiosInstance.delete(`/departments/${id}`);
-    return id;
-  } catch (err: any) {
-    if (err.response?.data?.message)
-      return rejectWithValue(err.response.data.message);
-    if (err.response?.data?.error)
-      return rejectWithValue(err.response.data.error);
-    return rejectWithValue("Failed to delete department.");
+    const response = await axiosInstance.patch(`/products/${id}`, buildProductFormData(submission));
+    return normalizeProduct(response.data);
+  } catch (error) {
+    return rejectWithValue(fail("Failed to update product.")(error));
   }
 });
-
-export const deleteProduct = createAsyncThunk(
-  "adminDashboard/deleteProduct",
-  async (productId: string, { rejectWithValue }) => {
-    try {
-      // Make DELETE request to your API
-      await axiosInstance.delete(`/products/${productId}`);
-
-      return productId; // Return the deleted product ID
-    } catch (error: any) {
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to delete product. Please try again.");
-    }
-  }
-);
-
-export const addProduct = createAsyncThunk(
-  "adminDashboard/addProduct",
-  async (data: FormData | Record<string, any>, { rejectWithValue }) => {
-    try {
-      const isFormData = typeof FormData !== "undefined" && data instanceof FormData;
-
-      const res = await axiosInstance.post<{ product: BackendProduct }>(
-        "/products",
-        data,
-        {
-          ...(isFormData && {
-            headers: { "Content-Type": "multipart/form-data" },
-          }),
-        }
-      );
-      
-      return res.data.product;
-    } catch (error: any) {
-      console.error(
-        "Add product error:",
-        error?.response?.data || error?.message
-      );
-
-      const msg =
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        error?.message ||
-        "Failed to add product. Please try again.";
-      return rejectWithValue(msg);
-    }
-  }
-);
-
-
-export const fetchProductById = createAsyncThunk(
-  "adminDashboard/fetchProductById",
-  async (id: string, { rejectWithValue }) => {
-    try {
-      // const response = await axiosInstance.post<{ product: BackendProduct }>(
-      //   `/products/${productId}`,
-      //   productId,
-      //   { headers: { "Content-Type": "multipart/form-data" } }
-      // );
-      // return response.data;
-      const response = await axiosInstance.get(`/products/${id}`);
-      return response.data; // return the product data
-    } catch (error: any) {
-      return rejectWithValue(error.response?.data || error.message);
-    }
-  }
-);
-
-export const updateProduct = createAsyncThunk(
-  "adminDashboard/updateProduct",
-  async (
-    { id, data }: { id: string; data: FormData | Record<string, any> }, 
-    { rejectWithValue }
-  ) => {
-    try {
-      const isFormData = data instanceof FormData;
-      
-      const response = await axiosInstance.put(`/products/${id}`, data, {
-        // Only set multipart header if it's FormData
-        ...(isFormData && { 
-          headers: { 
-            "Content-Type": "multipart/form-data" 
-          } 
-        }),
-      });
-      
-      return response.data;
-    } catch (error: any) {
-      console.error("Update product error:", error.response?.data || error.message);
-      
-      return rejectWithValue(
-        error.response?.data?.message || 
-        error.response?.data?.error ||
-        "Failed to update product"
-      );
-    }
-  }
-);
-
-export interface CreateProductWithFiles {
-  productData: Omit<CreateProductData, "images">;
-  imageFiles: File[];
-}
-
-// And then create a separate thunk:
-export const addProductWithFiles = createAsyncThunk(
-  "adminDashboard/addProductWithFiles",
-  async (
-    { productData, imageFiles }: CreateProductWithFiles,
-    { rejectWithValue }
-  ) => {
-    try {
-      const formData = new FormData();
-
-      // Add all product data fields to FormData
-      Object.entries(productData).forEach(([key, value]) => {
-        if (value !== undefined && value !== null) {
-          if (typeof value === "object" && !Array.isArray(value)) {
-            // Handle nested objects like packageSize
-            formData.append(key, JSON.stringify(value));
-          } else if (Array.isArray(value)) {
-            // Handle arrays like tieredPricing
-            formData.append(key, JSON.stringify(value));
-          } else {
-            formData.append(key, value.toString());
-          }
-        }
-      });
-
-      // Add image files
-      imageFiles.forEach((file, index) => {
-        formData.append("images", file);
-      });
-
-      const response = await axiosInstance.post<{ product: Product }>(
-        "/products",
-        formData,
-        {
-          headers: {
-            "Content-Type": "multipart/form-data",
-          },
-        }
-      );
-
-      return response.data.product;
-    } catch (error: any) {
-      console.error(
-        "Add product with files error:",
-        error.response?.data || error.message
-      );
-
-      if (error.response?.data?.message) {
-        return rejectWithValue(error.response.data.message);
-      }
-      if (error.response?.data?.error) {
-        return rejectWithValue(error.response.data.error);
-      }
-      return rejectWithValue("Failed to add product. Please try again.");
-    }
-  }
-);
 
 const adminDashboardSlice = createSlice({
   name: "adminDashboard",
@@ -1302,7 +842,10 @@ const adminDashboardSlice = createSlice({
     // Add a reducer to update individual metrics if needed
     updateMetric: (
       state,
-      action: PayloadAction<{ key: keyof DashboardMetrics; value: number }>
+      action: PayloadAction<{
+        key: Exclude<keyof DashboardMetrics, "awaitingReview">;
+        value: number;
+      }>
     ) => {
       if (state.metrics) {
         state.metrics[action.payload.key] = action.payload.value;
@@ -1345,7 +888,8 @@ const adminDashboardSlice = createSlice({
     });
     builder.addCase(fetchAdminOrders.fulfilled, (state, action) => {
       state.loading.adminOrders = false;
-      state.adminOrders = action.payload;
+      state.adminOrders = action.payload.orders;
+      state.adminOrdersPagination = action.payload.pagination;
     });
     builder.addCase(fetchAdminOrders.rejected, (state, action) => {
       state.loading.adminOrders = false;
@@ -1444,6 +988,31 @@ const adminDashboardSlice = createSlice({
       state.error.categories = action.payload as string;
     });
 
+    // Managed products (admin list)
+    builder.addCase(fetchManagedProducts.pending, (state) => {
+      state.loading.products = true;
+      state.error.products = null;
+    });
+    builder.addCase(fetchManagedProducts.fulfilled, (state, action) => {
+      state.loading.products = false;
+      state.products = action.payload.products;
+      state.productsPagination = action.payload.pagination;
+    });
+    builder.addCase(fetchManagedProducts.rejected, (state, action) => {
+      state.loading.products = false;
+      state.error.products = action.payload ?? "Failed to fetch products.";
+    });
+
+    // Listing changes: replace the row, keeping list-only fields.
+    [publishProduct, rejectProduct, submitProduct, restoreProduct].forEach((thunk) => {
+      builder.addCase(thunk.fulfilled, (state, action) => {
+        const index = state.products.findIndex((p) => p._id === action.payload._id);
+        if (index !== -1) {
+          state.products[index] = { ...state.products[index], ...action.payload };
+        }
+      });
+    });
+
     // Delete Product
     builder.addCase(deleteProduct.pending, (state) => {
       state.loading.deleteProduct = true;
@@ -1469,27 +1038,10 @@ const adminDashboardSlice = createSlice({
 
     builder.addCase(addProduct.fulfilled, (state, action) => {
       state.loading.addProduct = false;
-      const p = action.payload as unknown as BackendProduct;
-    
-      const uiProduct: Product = {
-        _id: p._id,
-        name: p.name,
-        displayPrice: p.salesPrice,
-        regularPrice: p.regularPrice,
-        numReviews: p.numReviews ?? 0,
-        rating: p.rating ?? 0,
-        image: p.images?.[0] ?? "",
-        categoryName: state.categories.find(c => c._id === p.category)?.name ?? "",
-        brandName: state.brands.find(b => b._id === p.brand)?.name ?? "",
-        department: state.departments.find(d => d._id === p.department)?.name ?? "",
-        stock: p.quantityInStock,
-        minStock: p.minStock,
-      };
-    
       if (!Array.isArray(state.products)) state.products = [];
-      state.products.unshift(uiProduct);
-    });   
-    
+      state.products.unshift(action.payload);
+    });
+
     builder.addCase(addProduct.rejected, (state, action) => {
       state.loading.addProduct = false;
       state.error.addProduct = action.payload as string;
@@ -1502,7 +1054,7 @@ const adminDashboardSlice = createSlice({
     });
     builder.addCase(fetchProductById.fulfilled, (state, action) => {
       state.loading.fetchProductById = false;
-      state.products = action.payload.data || action.payload;
+      state.selectedProduct = action.payload;
     });
     builder.addCase(fetchProductById.rejected, (state, action) => {
       state.loading.fetchProductById = false;
@@ -1516,9 +1068,10 @@ const adminDashboardSlice = createSlice({
     });
     builder.addCase(updateProduct.fulfilled, (state, action) => {
       state.loading.updateProduct = false;
+      state.selectedProduct = action.payload;
       // Optionally update products list if you store them
       if (state.products && Array.isArray(state.products)) {
-        const updated = action.payload.product || action.payload;
+        const updated = action.payload;
         const index = state.products.findIndex(
           (p: any) => p._id === updated._id
         );

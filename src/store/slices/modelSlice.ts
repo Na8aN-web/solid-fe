@@ -69,8 +69,8 @@ export const fetchModelCount = createAsyncThunk<
   "models/fetchModelCount",
   async (_, { rejectWithValue }) => {
     try {
-      const response = await axiosInstance.get<number>("/models/count");
-      return response.data;
+      const response = await axiosInstance.get<{ count: number }>("/models/count");
+      return response.data.count;
     } catch (error: any) {
       if (error.response) {
         return rejectWithValue(error.response.data.message || "Failed to fetch model count");

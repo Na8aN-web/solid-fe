@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { getUserDisplayName } from "../../../utils/roleUtils";
 import carTyre from "../../../assets/tyres.svg";
 import AdminLayout from "../components/AdminLayout";
 import remove from "../../../assets/cancel-rounded.svg";
@@ -22,7 +23,7 @@ const capitalize = (value: string) =>
 
 const USER_ROLES = ["Admin", "Individual", "Wholesaler"];
 
-const AdminAccounts = () => {
+const AdminAccounts: React.FC<{ refreshKey: number }> = ({ refreshKey }) => {
   const { toast } = useToast();
   const dispatch = useAppDispatch();
 
@@ -36,17 +37,22 @@ const AdminAccounts = () => {
   const [newRole, setNewRole] = useState<string>(USER_ROLES[0]);
   const updatingRole = useAppSelector((s) => s.adminDashboard.loading.updateUserAccount);
 
-  useEffect(() => {
-    dispatch(fetchAllUsers());
-  }, [dispatch]);
+  const loadAdmins = () => dispatch(fetchAllUsers({ role: "Admin" }));
 
-  const users = (Array.isArray(userList) ? userList : []).map((user) => {
-    const name = `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim() || String(user.email ?? "—");
+  useEffect(() => {
+    dispatch(fetchAllUsers({ role: "Admin" }));
+  }, [dispatch, refreshKey]);
+
+  // The store's user list is shared with the Users page: keep only admins.
+  const users = (Array.isArray(userList) ? userList : [])
+    .filter((user) => user.role === "Admin")
+    .map((user) => {
+    const name = getUserDisplayName(user);
     return {
       id: user._id,
       name,
       email: String(user.email ?? "—"),
-      image: carTyre,
+      image: user.avatar || carTyre,
       role: String(user.role ?? ""),
       roleDisplay: capitalize(String(user.role ?? "")) || "—",
     };
@@ -60,13 +66,20 @@ const AdminAccounts = () => {
   const confirmModifyRole = async () => {
     if (!userToModify) return;
     try {
+      // The new role's required fields, from the name we show.
+      const [first, ...rest] = userToModify.name.split(" ");
+      const roleFields =
+        newRole === "Wholesaler"
+          ? { name: userToModify.name }
+          : { firstName: first || userToModify.name, lastName: rest.join(" ") || first };
       await dispatch(
-        updateUserAccount({ id: userToModify.id, role: newRole })
+        updateUserAccount({ id: userToModify.id, role: newRole, ...roleFields })
       ).unwrap();
       toast(`${userToModify.name}'s role was changed to ${newRole}.`, "success");
       setUserToModify(null);
+      loadAdmins();
     } catch (error: any) {
-      toast(`Failed to update role: ${error?.message || error}`, "error");
+      toast(typeof error === "string" ? error : "Failed to update the role.", "error");
     }
   };
 
@@ -80,9 +93,9 @@ const AdminAccounts = () => {
     try {
       await dispatch(deleteUser(userToDelete.id)).unwrap();
       toast(`${userToDelete.name} was removed.`, "success");
-      dispatch(fetchAllUsers());
+      loadAdmins();
     } catch (error: any) {
-      toast(`Failed to remove user: ${error?.message || error}`, "error");
+      toast(typeof error === "string" ? error : "Failed to remove the user.", "error");
     } finally {
       setDeleting(false);
       setUserToDelete(null);
@@ -126,7 +139,7 @@ const AdminAccounts = () => {
           {usersError && !usersLoading && (
             <tr>
               <td colSpan={4} className="p-4">
-                <ErrorButton error={usersError} fetch={() => dispatch(fetchAllUsers())} />
+                <ErrorButton error={usersError} fetch={loadAdmins} />
               </td>
             </tr>
           )}
@@ -264,6 +277,7 @@ const AdminAccounts = () => {
 
 const Settings: React.FC = () => {
   const [openMenu, setOpenMenu] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const filters: Array<{
     label: string;
     value: "admin" | "profile" | "password";
@@ -282,12 +296,12 @@ const Settings: React.FC = () => {
 
   return (
     <AdminLayout pageTitle="">
-      <section>
+      <section className="relative">
         <section className="mb-6">
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
             {/* Left: Title + Search */}
             <div className="w-full">
-              <h1 className="text-xl font-bold text-gray-900">Users</h1>
+              <h1 className="text-xl font-bold text-gray-900">Settings</h1>
             </div>
 
             {/* Right: Buttons */}
@@ -297,13 +311,21 @@ const Settings: React.FC = () => {
                 onClick={handleMenu}
               >
                 <Plus />
-                Add new User
+                Add Admin
               </button>
             </div>
           </div>
         </section>
 
-        {openMenu && <AddNewUser />}
+        {openMenu && (
+          <AddNewUser
+            onClose={() => setOpenMenu(false)}
+            onAdded={() => {
+              setActiveTab("admin");
+              setRefreshKey((k) => k + 1);
+            }}
+          />
+        )}
         <section className="mb-6">
           {/* Scrollable Filters */}
           <div className="overflow-x-auto scrollbar-hide whitespace-nowrap w-full">
@@ -324,7 +346,7 @@ const Settings: React.FC = () => {
             </div>
           </div>
         </section>
-        {activeTab === "admin" && <AdminAccounts />}
+        {activeTab === "admin" && <AdminAccounts refreshKey={refreshKey} />}
         {activeTab === "profile" && <Profile />}
         {activeTab === "password" && <Password />}
       </section>

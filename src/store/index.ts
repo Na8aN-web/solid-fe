@@ -14,7 +14,6 @@ import adminDashboardReducer from './slices/adminDashboardSlice'
 import addressReducer from './slices/addressSlice'
 import modelReducer from './slices/modelSlice';
 import makerReducer from './slices/makerSlice';
-import yearReducer from './slices/yearSlice'; 
 import engineReducer from './slices/engineSlice';
 import checkoutReducer from './slices/checkoutSlice';
 
@@ -34,7 +33,6 @@ export const store = configureStore({
     address: addressReducer,
     model: modelReducer,
     maker: makerReducer,
-    year: yearReducer,
     engine: engineReducer,
     checkout: checkoutReducer,
   },

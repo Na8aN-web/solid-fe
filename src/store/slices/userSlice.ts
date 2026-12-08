@@ -1,10 +1,20 @@
 import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
-import { User, userState } from "../../services/user/types";
+import axiosInstance, {
+  PaginationMeta,
+  getApiErrorMessage,
+} from "../../services/api/axios";
+import { normalizeProducts } from "../../services/api/normalize";
+import {
+  AdminUserUpdate,
+  OwnProfileUpdate,
+  User,
+  userState,
+} from "../../services/user/types";
 import { Product } from "../../services/products/types";
 
 const initialState: userState = {
   users: [],
+  pagination: null,
   user: null,
   loading: false,
   userLoading: false,
@@ -13,155 +23,150 @@ const initialState: userState = {
   recentlyViewed: [],
 };
 
-// get all users
+/** GET /users (admin): newest first, paginated. */
 export const getAllUsers = createAsyncThunk<
-  User[],
-  void,
+  { users: User[]; pagination: PaginationMeta | null },
+  { page?: number; limit?: number; role?: string } | void,
   { rejectValue: string }
->("users/getAllUsers", async (_, { rejectWithValue }) => {
+>("users/getAllUsers", async (params, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.get("/users");
-    return response.data;
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to fetch users",
-      );
-    }
-    return rejectWithValue("Network error. Please try again.");
+    const response = await axiosInstance.get<User[]>("/users", {
+      params: { limit: 100, ...(params || {}) },
+    });
+    return {
+      users: response.data,
+      pagination: response.meta?.pagination ?? null,
+    };
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to fetch users"));
   }
 });
 
-// get all total user count
 export const getTotalUserCount = createAsyncThunk<
   number,
-  void,
+  { role?: string } | void,
   { rejectValue: string }
->("users/getTotalUserCount", async (_, { rejectWithValue }) => {
+>("users/getTotalUserCount", async (params, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.get("/users/count");
-    return response.data;
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to fetch user count",
-      );
-    }
-    return rejectWithValue("Network error. Please try again.");
+    const response = await axiosInstance.get<{ count: number }>("/users/count", {
+      params: params || undefined,
+    });
+    return response.data.count;
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to fetch user count"));
   }
 });
 
-// get all user by id
-export const getUserById = createAsyncThunk<
-  User,
-  string,
-  { rejectValue: string }
->("users/getUserById", async (id, { rejectWithValue }) => {
-  try {
-    const response = await axiosInstance.get(`/users/${id}`);
-    return response.data.user;
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to fetch user",
-      );
+export const getUserById = createAsyncThunk<User, string, { rejectValue: string }>(
+  "users/getUserById",
+  async (id, { rejectWithValue }) => {
+    try {
+      const response = await axiosInstance.get<User>(`/users/${id}`);
+      return response.data;
+    } catch (error) {
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch user"));
     }
-    return rejectWithValue("Network error. Please try again.");
   }
-});
+);
 
-// update user
+/** PATCH /users/:id (admin): role, active state or profile fields. */
 export const updateUser = createAsyncThunk<
   User,
-  { id: string; data: Partial<User> },
+  { id: string; data: AdminUserUpdate },
   { rejectValue: string }
 >("users/updateUser", async ({ id, data }, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.put(`/users/${id}`, data);
-    return response.data.user;
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to update user",
-      );
-    }
-    return rejectWithValue("Network error. Please try again.");
+    const response = await axiosInstance.patch<User>(`/users/${id}`, data);
+    return response.data;
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to update user"));
   }
 });
 
-// self update (PATCH /users/me) — only firstName, lastName, phoneNumber, email are accepted
+/** PATCH /users/me: phone number and the caller's own role fields. */
 export const updateOwnProfile = createAsyncThunk<
   User,
-  { firstName?: string; lastName?: string; phoneNumber?: string; email?: string },
+  OwnProfileUpdate,
   { rejectValue: string }
 >("users/updateOwnProfile", async (data, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.patch("/users/me", data);
-    return response.data.user;
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data?.errors?.[0]?.message ||
-          error.response.data?.message ||
-          "Failed to update profile",
-      );
-    }
-    return rejectWithValue("Network error. Please try again.");
+    const body = Object.fromEntries(
+      Object.entries(data).filter(([, v]) => v !== undefined && v !== "")
+    );
+    const response = await axiosInstance.patch<User>("/users/me", body);
+    return response.data;
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to update profile"));
   }
 });
 
-// delete user
-export const deleteUser = createAsyncThunk<
+/** POST /users/me/email: emails a code to the new address. */
+export const requestEmailChange = createAsyncThunk<
+  { otpToken: string },
+  { email: string; password?: string },
+  { rejectValue: string }
+>("users/requestEmailChange", async (data, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.post("/users/me/email", data);
+    return response.data;
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to start the email change"));
+  }
+});
+
+/** POST /users/me/email/verify: confirms the new address. */
+export const confirmEmailChange = createAsyncThunk<
   User,
-  string,
+  { otp: string; otpToken: string },
   { rejectValue: string }
->("users/deleteUser", async (id, { rejectWithValue }) => {
+>("users/confirmEmailChange", async (data, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.delete(`/users/${id}`);
+    const response = await axiosInstance.post<User>("/users/me/email/verify", data);
     return response.data;
-  } catch (error: any) {
-    if (error.response) {
+  } catch (error) {
+    return rejectWithValue(getApiErrorMessage(error, "That code isn't valid"));
+  }
+});
+
+/** DELETE /users/:id: the API returns null, so the payload is the id. */
+export const deleteUser = createAsyncThunk<string, string, { rejectValue: string }>(
+  "users/deleteUser",
+  async (id, { rejectWithValue }) => {
+    try {
+      await axiosInstance.delete(`/users/${id}`);
+      return id;
+    } catch (error) {
+      return rejectWithValue(getApiErrorMessage(error, "Failed to delete user"));
+    }
+  }
+);
+
+export const addRecentlyViewed = createAsyncThunk<void, string, { rejectValue: string }>(
+  "users/addRecentlyViewed",
+  async (productId, { rejectWithValue }) => {
+    try {
+      await axiosInstance.put("/users/recently-viewed", { productId });
+    } catch (error) {
       return rejectWithValue(
-        error.response.data.message || "Failed to delete user",
+        getApiErrorMessage(error, "Failed to add product to recently viewed")
       );
     }
-    return rejectWithValue("Network error. Please try again.");
   }
-});
+);
 
-// RECENTLY VIEWED ACTIONS
-
-// Add recently viewed products
-export const addRecentlyViewed = createAsyncThunk<
-  void,
-  string,
-  { rejectValue: string }
->("users/addRecentlyViewed", async (productId, { rejectWithValue }) => {
-  try {
-    await axiosInstance.put("/users/recently-viewed", { productId });
-  } catch (error: any) {
-    return rejectWithValue(
-      error.response?.data?.message ||
-        "Failed to add product to recently viewed",
-    );
+export const getRecentlyViewed = createAsyncThunk<Product[], void, { rejectValue: string }>(
+  "users/getRecentlyViewed",
+  async (_, { rejectWithValue }) => {
+    try {
+      const response = await axiosInstance.get("/users/recently-viewed");
+      return normalizeProducts(response.data);
+    } catch (error) {
+      return rejectWithValue(
+        getApiErrorMessage(error, "Failed to get recently viewed products")
+      );
+    }
   }
-});
-
-// get recently viewed products
-export const getRecentlyViewed = createAsyncThunk<
-  { products: Product[] },
-  void,
-  { rejectValue: string }
->("users/getRecentlyViewed", async (_, { rejectWithValue }) => {
-  try {
-    const response = await axiosInstance.get("/users/recently-viewed");
-    return response.data;
-  } catch (error: any) {
-    return rejectWithValue(
-      error.response?.data?.message || "Failed to get recently viewed products",
-    );
-  }
-});
+);
 
 const userSlice = createSlice({
   name: "User",
@@ -176,120 +181,103 @@ const userSlice = createSlice({
   },
 
   extraReducers: (builder) => {
-    // get all user
-    builder.addCase(getAllUsers.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(getAllUsers.fulfilled, (state, action) => {
-      state.loading = false;
-      state.users = action.payload;
-    });
-    builder.addCase(getAllUsers.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+    builder
+      .addCase(getAllUsers.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(getAllUsers.fulfilled, (state, action) => {
+        state.loading = false;
+        state.users = action.payload.users;
+        state.pagination = action.payload.pagination;
+      })
+      .addCase(getAllUsers.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // get getTotalUserCount
-    builder.addCase(getTotalUserCount.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(getTotalUserCount.fulfilled, (state, action) => {
-      state.loading = false;
-      state.totalUsers = action.payload;
-    });
-    builder.addCase(getTotalUserCount.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(getTotalUserCount.fulfilled, (state, action) => {
+        state.totalUsers = action.payload;
+      })
+      .addCase(getTotalUserCount.rejected, (state, action) => {
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // get user by id
-    builder.addCase(getUserById.pending, (state) => {
-      state.userLoading = true;
-      state.error = null;
-    });
-    builder.addCase(getUserById.fulfilled, (state, action) => {
-      state.userLoading = false;
-      state.user = action.payload;
-    });
-    builder.addCase(getUserById.rejected, (state, action) => {
-      state.userLoading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(getUserById.pending, (state) => {
+        state.userLoading = true;
+        state.error = null;
+      })
+      .addCase(getUserById.fulfilled, (state, action) => {
+        state.userLoading = false;
+        state.user = action.payload;
+      })
+      .addCase(getUserById.rejected, (state, action) => {
+        state.userLoading = false;
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // update user
-    builder.addCase(updateUser.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(updateUser.fulfilled, (state, action) => {
-      state.loading = false;
-      state.user = action.payload;
-    });
-    builder.addCase(updateUser.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(updateUser.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(updateUser.fulfilled, (state, action) => {
+        state.loading = false;
+        state.users = state.users.map((u) =>
+          u._id === action.payload._id ? action.payload : u
+        );
+        if (state.user?._id === action.payload._id) state.user = action.payload;
+      })
+      .addCase(updateUser.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // self update (PATCH /users/me)
-    builder.addCase(updateOwnProfile.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(updateOwnProfile.fulfilled, (state, action) => {
-      state.loading = false;
-      state.user = action.payload;
-    });
-    builder.addCase(updateOwnProfile.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(updateOwnProfile.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(updateOwnProfile.fulfilled, (state, action) => {
+        state.loading = false;
+        state.user = action.payload;
+      })
+      .addCase(updateOwnProfile.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // delete user
-    builder.addCase(deleteUser.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(deleteUser.fulfilled, (state, action) => {
-      state.loading = false;
-      state.users = state.users.filter((u) => u._id !== action.payload._id);
-    });
-    builder.addCase(deleteUser.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(confirmEmailChange.fulfilled, (state, action) => {
+        state.user = action.payload;
+      })
 
-    // add recently viewed product
-    builder.addCase(addRecentlyViewed.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(addRecentlyViewed.fulfilled, (state) => {
-      state.loading = false;
-    });
-    builder.addCase(addRecentlyViewed.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      .addCase(deleteUser.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(deleteUser.fulfilled, (state, action) => {
+        state.loading = false;
+        state.users = state.users.filter((u) => u._id !== action.payload);
+      })
+      .addCase(deleteUser.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload || "Something went wrong";
+      })
 
-    // get recently viewed product
-    builder.addCase(getRecentlyViewed.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-
-    builder.addCase(getRecentlyViewed.fulfilled, (state, action) => {
-      state.loading = false;
-      state.recentlyViewed = action.payload.products;
-    });
-
-    builder.addCase(getRecentlyViewed.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload || "Something went wrong";
-    });
+      // Recording a view happens in the background: no loading flag.
+      .addCase(getRecentlyViewed.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(getRecentlyViewed.fulfilled, (state, action) => {
+        state.loading = false;
+        state.recentlyViewed = action.payload;
+      })
+      .addCase(getRecentlyViewed.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload || "Something went wrong";
+      });
   },
 });
+
 export const { clearUserError, clearUser } = userSlice.actions;
 
 export default userSlice.reducer;

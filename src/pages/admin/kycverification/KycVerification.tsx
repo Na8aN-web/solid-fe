@@ -5,6 +5,7 @@ import AdminLayout from "../components/AdminLayout";
 import boxBroken from "../../../assets/box-broken.svg";
 import {
   fetchAllKYCSubmissions,
+  fetchKYCById,
   fetchKYCCounters,
   reviewKYC,
   setCurrentPage,
@@ -14,6 +15,10 @@ import {
   setFilters
 } from "../../../store/slices/kycSlice";
 import { RootState } from "../../../store";
+import { getKYCOwner } from "../../../services/kyc/types";
+
+const ownerEmail = (submission: KYCSubmission) =>
+  getKYCOwner(submission)?.email || submission.emailAddress || "—";
 
 interface KycCardProps {
   title: string;
@@ -78,9 +83,18 @@ const DocumentErrorModal: React.FC<{ isOpen: boolean; onClose: () => void; docum
   );
 };
 
-const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
+const ReviewModal: React.FC<ReviewModalProps> = ({ submission: listed, onClose }) => {
   const dispatch = useDispatch();
-  const { submitting } = useSelector((state: RootState) => state.kyc);
+  const { submitting, selected } = useSelector((state: RootState) => state.kyc);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  // The list has no document links: GET /kyc/:id has them (valid 15 minutes).
+  useEffect(() => {
+    dispatch(fetchKYCById(listed._id) as any);
+  }, [dispatch, listed._id]);
+  const submission: KYCSubmission =
+    selected?._id === listed._id ? { ...listed, ...selected, owner: listed.owner } : listed;
+  const documents = submission.documents || {};
   const {
     // submissions,
     // counters,
@@ -116,11 +130,17 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
     }));
   };
 
-  const handleSubmitReview = async (status: 'Approved' | 'Rejected' | 'Flagged') => {
+  const handleSubmitReview = async (status: KYCReviewData['status']) => {
+    const comment = reviewData.reviewComment.trim();
+    if (comment.length < 2) {
+      setReviewError("Add a review comment (at least 2 characters); the business is emailed it.");
+      return;
+    }
+    setReviewError(null);
     const finalReviewData: KYCReviewData = {
       status,
       checklist: reviewData.checklist,
-      reviewComment: reviewData.reviewComment
+      reviewComment: comment
     };
 
     try {
@@ -134,11 +154,10 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
         page: currentPage,
         limit: itemsPerPage,
         status: filters.status === 'All' ? undefined : filters.status,
-        search: filters.searchTerm || undefined
       }) as any);
       dispatch(fetchKYCCounters() as any);
     } catch (error) {
-      console.error('Review failed:', error);
+      setReviewError(typeof error === "string" ? error : "The review couldn't be saved.");
     }
   };
 
@@ -148,8 +167,7 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
       return;
     }
 
-    const fullUrl = documentUrl.startsWith('http') ? documentUrl : `${process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000'}${documentUrl}`;
-    window.open(fullUrl, '_blank');
+    window.open(documentUrl, '_blank', 'noopener,noreferrer');
   };
 
   return (
@@ -160,7 +178,7 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
             <h2 className="text-2xl font-semibold">KYC Review</h2>
             <span className={`px-3 py-1 rounded-full text-xs font-medium ${submission.status === 'Approved' ? 'bg-green-100 text-green-800' :
               submission.status === 'Rejected' ? 'bg-red-100 text-red-800' :
-                submission.status === 'Flagged' ? 'bg-orange-100 text-orange-800' :
+                submission.status === 'Resubmit' ? 'bg-orange-100 text-orange-800' :
                   'bg-yellow-100 text-yellow-800'
               }`}>
               {submission.status}
@@ -209,12 +227,14 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <p className="text-gray-500 text-sm mb-1">Email Address</p>
-                  <p className="text-gray-900 font-medium">{submission.ownerId.email}</p>
+                  <p className="text-gray-900 font-medium">{ownerEmail(submission)}</p>
                 </div>
                 <div>
                   <p className="text-gray-500 text-sm mb-1">Date of Incorporation</p>
                   <p className="text-gray-900 font-medium">
-                    {new Date(submission.dateOfIncorporation).toLocaleDateString()}
+                    {submission.dateOfIncorporation
+                      ? new Date(submission.dateOfIncorporation).toLocaleDateString()
+                      : "—"}
                   </p>
                 </div>
               </div>
@@ -244,15 +264,15 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
               <div className="bg-gray-50 rounded-lg p-4">
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-gray-700 font-medium">Business Registration Certificate</p>
-                  {submission.documents.businessCert && <CheckCircle2 className="w-5 h-5 text-green-600" />}
+                  {documents.businessCert && <CheckCircle2 className="w-5 h-5 text-green-600" />}
                 </div>
                 <div className="border border-gray-300 rounded-md p-3 flex items-center justify-between bg-white">
                   <span className="text-sm text-gray-600">
-                    {submission.documents.businessCert ? 'Certificate uploaded' : 'No document uploaded'}
+                    {documents.businessCert ? 'Certificate uploaded' : 'No document uploaded'}
                   </span>
-                  {submission.documents.businessCert && (
+                  {documents.businessCert && (
                     <button
-                      onClick={() => handleViewDocument(submission.documents.businessCert, 'business certificate')}
+                      onClick={() => handleViewDocument(documents.businessCert, 'business certificate')}
                       className="px-3 py-1 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 transition-colors"
                     >
                       View
@@ -264,15 +284,15 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
               <div className="bg-gray-50 rounded-lg p-4">
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-gray-700 font-medium">Proof of Address</p>
-                  {submission.documents.proofOfAddress && <CheckCircle2 className="w-5 h-5 text-green-600" />}
+                  {documents.proofOfAddress && <CheckCircle2 className="w-5 h-5 text-green-600" />}
                 </div>
                 <div className="border border-gray-300 rounded-md p-3 flex items-center justify-between bg-white">
                   <span className="text-sm text-gray-600">
-                    {submission.documents.proofOfAddress ? 'Address proof uploaded' : 'No document uploaded'}
+                    {documents.proofOfAddress ? 'Address proof uploaded' : 'No document uploaded'}
                   </span>
-                  {submission.documents.proofOfAddress && (
+                  {documents.proofOfAddress && (
                     <button
-                      onClick={() => handleViewDocument(submission.documents.proofOfAddress, 'proof of address')}
+                      onClick={() => handleViewDocument(documents.proofOfAddress, 'proof of address')}
                       className="px-3 py-1 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 transition-colors"
                     >
                       View
@@ -284,15 +304,15 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
               <div className="bg-gray-50 rounded-lg p-4">
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-gray-700 font-medium">Proof of Product Sourcing</p>
-                  {submission.documents.proofOfSourcing && <CheckCircle2 className="w-5 h-5 text-green-600" />}
+                  {documents.proofOfSourcing && <CheckCircle2 className="w-5 h-5 text-green-600" />}
                 </div>
                 <div className="border border-gray-300 rounded-md p-3 flex items-center justify-between bg-white">
                   <span className="text-sm text-gray-600">
-                    {submission.documents.proofOfSourcing ? 'Sourcing proof uploaded' : 'No document uploaded'}
+                    {documents.proofOfSourcing ? 'Sourcing proof uploaded' : 'No document uploaded'}
                   </span>
-                  {submission.documents.proofOfSourcing && (
+                  {documents.proofOfSourcing && (
                     <button
-                      onClick={() => handleViewDocument(submission.documents.proofOfSourcing, 'proof of sourcing')}
+                      onClick={() => handleViewDocument(documents.proofOfSourcing, 'proof of sourcing')}
                       className="px-3 py-1 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 transition-colors"
                     >
                       View
@@ -374,14 +394,17 @@ const ReviewModal: React.FC<ReviewModalProps> = ({ submission, onClose }) => {
             {submitting ? 'Processing...' : 'Reject'}
           </button>
           <button
-            onClick={() => handleSubmitReview('Flagged')}
+            onClick={() => handleSubmitReview('Resubmit')}
             disabled={submitting}
             className="flex items-center justify-center gap-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 h-12 rounded-lg text-white font-medium transition-colors"
           >
             <AlertTriangle className="w-4 h-4" />
-            {submitting ? 'Processing...' : 'Flag'}
+            {submitting ? 'Processing...' : 'Ask to resubmit'}
           </button>
         </div>
+        {reviewError && (
+          <p className="mt-4 text-sm text-red-600">{reviewError}</p>
+        )}
         {documentError.show && (
           <DocumentErrorModal
             isOpen={documentError.show}
@@ -410,6 +433,16 @@ const KycVerification: React.FC = () => {
   const [selectedSubmission, setSelectedSubmission] = useState<KYCSubmission | null>(null);
   const [searchInput, setSearchInput] = useState(filters.searchTerm);
 
+  // The API has no search: filter the page that's loaded.
+  const term = filters.searchTerm.trim().toLowerCase();
+  const visibleSubmissions = term
+    ? submissions.filter((s) =>
+        [s.businessName, s.registrationNumber, ownerEmail(s)]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(term))
+      )
+    : submissions;
+
   const handleFilterChange = (status: string) => {
     dispatch(setFilters({ ...filters, status }));
     dispatch(setCurrentPage(1)); // Reset to first page when changing filters
@@ -417,12 +450,11 @@ const KycVerification: React.FC = () => {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      // This will trigger the useEffect that fetches data with the new search term
-      dispatch(setFilters({ ...filters, searchTerm: searchInput }));
-    }, 500);
+      dispatch(setFilters({ status: filters.status, searchTerm: searchInput }));
+    }, 300);
 
     return () => clearTimeout(timer);
-  }, [searchInput, filters, dispatch]);
+  }, [searchInput, filters.status, dispatch]);
 
   // Load data on component mount
   useEffect(() => {
@@ -430,10 +462,9 @@ const KycVerification: React.FC = () => {
       page: currentPage,
       limit: itemsPerPage,
       status: filters.status === 'All' ? undefined : filters.status,
-      search: filters.searchTerm || undefined
     }) as any);
     dispatch(fetchKYCCounters() as any);
-  }, [dispatch, currentPage, itemsPerPage, filters.status, filters.searchTerm]);
+  }, [dispatch, currentPage, itemsPerPage, filters.status]);
 
   // Clear error when component unmounts
   useEffect(() => {
@@ -447,7 +478,7 @@ const KycVerification: React.FC = () => {
     { value: "Pending", label: "Pending", count: counters?.pending || 0 },
     { value: "Approved", label: "Approved", count: counters?.approved || 0 },
     { value: "Rejected", label: "Rejected", count: counters?.rejected || 0 },
-    { value: "Flagged", label: "Flagged", count: counters?.flagged || 0 }
+    { value: "Resubmit", label: "Resubmit", count: counters?.resubmit || 0 }
   ];
 
   const getStatusColor = (status: string) => {
@@ -458,7 +489,7 @@ const KycVerification: React.FC = () => {
         return "bg-red-100 text-red-800";
       case "Pending":
         return "bg-yellow-100 text-yellow-800";
-      case "Flagged":
+      case "Resubmit":
         return "bg-orange-100 text-orange-800";
       default:
         return "bg-gray-100 text-gray-800";
@@ -496,7 +527,6 @@ const KycVerification: React.FC = () => {
                   page: currentPage,
                   limit: itemsPerPage,
                   status: filters.status === 'All' ? undefined : filters.status,
-                  search: filters.searchTerm || undefined
                 }) as any);
                 dispatch(fetchKYCCounters() as any);
               }}
@@ -576,8 +606,8 @@ const KycVerification: React.FC = () => {
                 icon={<X className="w-8 h-8 text-red-600" />}
               />
               <KycCard
-                title="Flagged"
-                count={counters?.flagged || 0}
+                title="Resubmit"
+                count={counters?.resubmit || 0}
                 color="bg-orange-50"
                 icon={<AlertTriangle className="w-8 h-8 text-orange-600" />}
               />
@@ -640,7 +670,7 @@ const KycVerification: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {submissions.length === 0 ? (
+                  {visibleSubmissions.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="text-center py-12 text-gray-500">
                         <div className="flex flex-col items-center gap-2">
@@ -659,7 +689,7 @@ const KycVerification: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    submissions.map((submission) => (
+                    visibleSubmissions.map((submission) => (
                       <tr
                         key={submission._id}
                         className="border-b border-gray-100 hover:bg-gray-50 transition-colors"
@@ -681,17 +711,17 @@ const KycVerification: React.FC = () => {
                           </div>
                         </td>
                         <td className="p-4 text-sm text-gray-700">
-                          {submission.ownerId.email}
+                          {ownerEmail(submission)}
                         </td>
                         <td className="p-4 text-sm text-gray-700">
-                          {new Date(submission.createdAt).toLocaleDateString('en-US', {
+                          {new Date(submission.submissionDate || submission.createdAt || Date.now()).toLocaleDateString('en-US', {
                             year: 'numeric',
                             month: 'short',
                             day: 'numeric'
                           })}
                         </td>
                         <td className="p-4 text-sm text-gray-700">
-                          {submission.typeOfBusiness}
+                          {submission.typeOfBusiness || "—"}
                         </td>
                         <td className="p-4">
                           <span

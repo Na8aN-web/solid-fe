@@ -1,10 +1,10 @@
 import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
+import axiosInstance, { getApiErrorMessage } from "../../services/api/axios";
 
-export interface CouponResponse {
-  success: boolean;
+export interface CouponCheck {
+  code: string;
   discountPercentage: number;
-  message?: string;
+  expiresAt?: string;
 }
 
 export interface CheckoutState {
@@ -21,25 +21,25 @@ const initialState: CheckoutState = {
   appliedCouponCode: null,
 };
 
-export const applyCoupon = createAsyncThunk(
-  "checkout/applyCoupon",
-  async (
-    { code, userId }: { code: string; userId: string },
-    { rejectWithValue }
-  ) => {
-    try {
-      const response = await axiosInstance.post<CouponResponse>(
-        "/checkout/coupon",
-        { code, userId }
-      );
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to apply coupon"
-      );
-    }
+/**
+ * Checks a coupon for the signed-in user without using it up; placing the
+ * order (POST /orders with couponCode) is what claims it.
+ */
+export const applyCoupon = createAsyncThunk<
+  CouponCheck,
+  // userId is accepted for older callers and ignored: the API uses the token.
+  { code: string; userId?: string },
+  { rejectValue: string }
+>("checkout/applyCoupon", async ({ code }, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.post<CouponCheck>("/coupons/check", {
+      code: code.trim(),
+    });
+    return response.data;
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "This coupon isn't valid"));
   }
-);
+});
 
 const checkoutSlice = createSlice({
   name: "checkout",
@@ -63,17 +63,14 @@ const checkoutSlice = createSlice({
       })
       .addCase(applyCoupon.fulfilled, (state, action) => {
         state.couponLoading = false;
-        if (action.payload.success) {
-          state.couponDiscount = action.payload.discountPercentage;
-        } else {
-          state.couponError = action.payload.message || "Coupon application failed";
-          state.couponDiscount = null;
-        }
+        state.couponDiscount = action.payload.discountPercentage;
+        state.appliedCouponCode = action.payload.code;
       })
       .addCase(applyCoupon.rejected, (state, action) => {
         state.couponLoading = false;
-        state.couponError = action.payload as string;
+        state.couponError = action.payload || "This coupon isn't valid";
         state.couponDiscount = null;
+        state.appliedCouponCode = null;
       });
   },
 });

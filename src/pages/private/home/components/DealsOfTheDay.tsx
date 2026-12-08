@@ -51,32 +51,12 @@ const DealsOfTheDay = () => {
         return;
       }
   
-      const productData = {
-        _id: product._id,
-        name: product.name,
-        images: [product.image],
-        salesPrice: product.displayPrice,
-        displayPrice: product.displayPrice,
-        regularPrice: product.regularPrice,
-        stockStatus: "In Stock",
-        brand: {
-          _id: `brand-${product.brandName.toLowerCase().replace(/\s+/g, "-")}`,
-          name: product.brandName,
-        },
-        category: {
-          _id: product.category,
-          name: product.categoryName,
-        },
-        maker: product.brandName,
-      };
-  
       try {
         setAddingProductId(productId); // Set loading state
         await dispatch(
           addProductToCart({
             productId,
             quantity: 1,
-            productData,
           })
         ).unwrap();
   
@@ -208,7 +188,7 @@ const DealsOfTheDay = () => {
                   <DealsCard
                     image={product.image}
                     title={product.name}
-                    category={product.categoryName || product.brandName}
+                    category={product.categoryName || product.brandName || ""}
                     price={`₦${product.displayPrice.toLocaleString()}`}
                     oldPrice={`₦${product.regularPrice.toLocaleString()}`}
                     discount={discount > 0 ? `-${discount}%` : ""}

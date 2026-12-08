@@ -1,20 +1,95 @@
+import React, { useState } from "react";
 import FormInput from "./FormInput";
+import axiosInstance, { getApiErrorMessage } from "../../../services/api/axios";
+import { User } from "../../../services/user/types";
+import { useToast } from "../../../components/Toast";
 
-const AddNewUser = () => {
+interface AddNewUserProps {
+  onClose: () => void;
+  /** Called with the user once they're an admin. */
+  onAdded: (user: User) => void;
+}
+
+/** Finds an account by email: GET /users has no search, so this pages through it. */
+const findUserByEmail = async (email: string): Promise<User | null> => {
+  const wanted = email.trim().toLowerCase();
+  for (let page = 1; ; page += 1) {
+    const res = await axiosInstance.get<User[]>("/users", { params: { page, limit: 100 } });
+    const match = (res.data || []).find((u) => u.email?.toLowerCase() === wanted);
+    if (match) return match;
+    const pagination = res.meta?.pagination;
+    if (!pagination || page >= pagination.totalPages) return null;
+  }
+};
+
+/**
+ * The API can't create accounts for other people: a new admin signs up first,
+ * then an admin promotes that account here (PATCH /users/:id with role Admin).
+ */
+const AddNewUser: React.FC<AddNewUserProps> = ({ onClose, onAdded }) => {
+  const { toast } = useToast();
+  const [form, setForm] = useState({ firstName: "", lastName: "", email: "" });
+  const [busy, setBusy] = useState(false);
+
+  const update = (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm({ ...form, [e.target.name]: e.target.value });
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const user = await findUserByEmail(form.email);
+      if (!user) {
+        toast("No account uses that email. Ask them to sign up first.", "error");
+        return;
+      }
+      if (user.role === "Admin") {
+        toast(`${form.email} is already an admin.`, "info");
+        return;
+      }
+      if (
+        !window.confirm(
+          `Make ${form.email} an admin? They'll be signed out and get full access to the admin dashboard.`
+        )
+      ) {
+        return;
+      }
+      const res = await axiosInstance.patch<User>(`/users/${user._id}`, {
+        role: "Admin",
+        firstName: form.firstName.trim(),
+        lastName: form.lastName.trim(),
+      });
+      toast(`${form.email} is now an admin.`, "success");
+      onAdded(res.data);
+      onClose();
+    } catch (error) {
+      toast(getApiErrorMessage(error, "Failed to add the admin."), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <section className="absolute right-5 w-[500px] bg-customLight border pt-14 px-7 pb-10 rounded-[16px]">
-      <h2
-        className="text-[24px] font-semibold text-customBrown pb-4"
-      >
-        Add a user for a new role
-      </h2>
-      <form action="" className="space-y-2">
+    <section className="absolute right-5 z-20 w-[500px] max-w-[calc(100vw-2.5rem)] bg-customLight border pt-10 px-7 pb-8 rounded-[16px] shadow-lg">
+      <div className="flex justify-between items-start pb-2">
+        <h2 className="text-[24px] font-semibold text-customBrown">Add an admin</h2>
+        <button onClick={onClose} aria-label="Close" className="text-2xl leading-none text-gray-500">
+          ×
+        </button>
+      </div>
+      <p className="text-sm text-gray-600 pb-4">
+        The person needs an account first: ask them to sign up, then enter their email here to give
+        them admin access.
+      </p>
+      <form onSubmit={submit} className="space-y-2">
         <div className="flex justify-between w-full gap-4">
           <FormInput
             id="first-name"
             label="First Name"
             name="firstName"
             placeholder="Enter first name"
+            value={form.firstName}
+            onChange={update}
             required
           />
           <FormInput
@@ -22,70 +97,30 @@ const AddNewUser = () => {
             label="Last Name"
             name="lastName"
             placeholder="Enter last name"
+            value={form.lastName}
+            onChange={update}
             required
           />
         </div>
 
         <FormInput
           id="email"
-          label="Email Address"
+          label="Their account's email"
           name="email"
           type="email"
           placeholder="Enter email"
+          value={form.email}
+          onChange={update}
           required
         />
 
-        <div className="w-full">
-          <label
-            htmlFor="role"
-            className="leading-8 text-sm text-customBrown font-normal"
-          >
-            Select a Role
-          </label>
-          <select
-            id="role"
-            name="role"
-            required
-            className="w-full p-4 border rounded-lg text-base shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-          >
-            <option value="" disabled selected>
-              Please Select Role
-            </option>
-            <option value="admin">Admin</option>
-            <option value="manager">Manager</option>
-            <option value="wholesaler">Wholesaler</option>
-          </select>
-        </div>
-
-        <FormInput
-          id="password"
-          label="Create Password for User"
-          name="password"
-          type="password"
-          placeholder="Enter password"
-          required
-        />
-
-        <div className="flex items-center gap-2 pt-2 pb-6">
-          <input
-            id="send-notification"
-            name="sendNotification"
-            type="checkbox"
-            className="w-4 h-4 text-primary border-gray-300 rounded focus:ring-blue-500"
-          />
-          <label
-            htmlFor="send-notification"
-            className="text-sm text-customBrown font-normal"
-          >
-            Send a notification to the user for this new role
-          </label>
-        </div>
-        <div className="flex justify-end">
+        <div className="flex justify-end pt-6">
           <button
             type="submit"
-            className="bg-primary w-[162px] h-[58px] rounded-[16px] font-bold text-base text-customLight"
+            disabled={busy}
+            className="bg-primary px-6 h-[58px] rounded-[16px] font-bold text-base text-customLight disabled:opacity-50"
           >
-            Add New User
+            {busy ? "Adding..." : "Make admin"}
           </button>
         </div>
       </form>

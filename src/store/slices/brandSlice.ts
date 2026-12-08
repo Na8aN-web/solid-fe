@@ -32,14 +32,14 @@ export const fetchBrands = createAsyncThunk(
 
 // Async thunk to fetch a single brand by ID
 export const fetchBrandById = createAsyncThunk<
-  { brand: Brand },
+  Brand,
   string,
   { rejectValue: string }
 >(
     "brands/fetchBrandById",
     async (id, { rejectWithValue }) => {
         try {
-            const response = await axiosInstance.get<{ brand: Brand }>(`/brands/${id}`);
+            const response = await axiosInstance.get<Brand>(`/brands/${id}`);
             return response.data;
         } catch (error: any) {
             if (error.response) {
@@ -144,7 +144,7 @@ const brandSlice = createSlice({
         });
         builder.addCase(fetchBrandById.fulfilled, (state, action) => {
             state.loading = false;
-            state.brand = action.payload.brand;
+            state.brand = action.payload;
         });
         builder.addCase(fetchBrandById.rejected, (state, action) => {
             state.loading = false;

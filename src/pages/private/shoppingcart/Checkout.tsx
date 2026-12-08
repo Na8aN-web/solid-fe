@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import FBNCheckout from "firstchekout";
 import { useAppDispatch, useAppSelector } from "../../../store/hooks";
 import {
   fetchUserCart,
@@ -15,7 +14,8 @@ import {
   clearCoupon,
   clearCheckoutError,
 } from "../../../store/slices/checkoutSlice";
-import axiosInstance from "../../../services/api/axios";
+import { getApiErrorMessage } from "../../../services/api/axios";
+import { placeOrder, startCheckout } from "../../../services/orders/api";
 import { CartItem } from "../../../services/cart/types";
 import { useToast } from "../../../components/Toast";
 
@@ -37,56 +37,14 @@ const Checkout: React.FC = () => {
     appliedCouponCode,
   } = useAppSelector((state) => state.checkout);
   const [widgetLoading, setWidgetLoading] = useState(false);
-  const [userId, setUserId] = useState<string>("");
 
-  const [selectedDeliveryType, setSelectedDeliveryType] =
-    useState<DeliveryType | null>(null);
   const [deliveryInstructions, setDeliveryInstructions] = useState("");
   const [showAddressModal, setShowAddressModal] = useState(false);
   const [couponCode, setCouponCode] = useState("");
 
-  enum DeliveryType {
-    FastDelivery = "fast-delivery",
-    StandardDelivery = "standard-delivery",
-  }
-
-  const deliveryTypes = [
-    {
-      type: DeliveryType.FastDelivery,
-      label: "Fast Delivery",
-      price: 7700,
-      description: "To be delivered Tomorrow 03-24",
-      recommendation: "Recommended",
-    },
-    {
-      type: DeliveryType.StandardDelivery,
-      label: "Standard Delivery",
-      price: 1700,
-      description: "To be delivered between Fri 03 -10 Dec 24",
-    },
-  ];
-
   useEffect(() => {
     dispatch(fetchUserCart());
     dispatch(fetchAllAddresses());
-
-    // Get user ID from localStorage or your auth state
-    const storedUserId =
-      localStorage.getItem("userId") || sessionStorage.getItem("userId");
-    if (storedUserId) {
-      setUserId(storedUserId);
-    }
-
-    // Get current user from your auth state
-    const userData = localStorage.getItem("user");
-    if (userData) {
-      try {
-        const user = JSON.parse(userData);
-        setUserId(user._id || user.id || "");
-      } catch (error) {
-        console.error("Failed to parse user data:", error);
-      }
-    }
   }, [dispatch]);
 
   useEffect(() => {
@@ -147,61 +105,14 @@ const Checkout: React.FC = () => {
     }
   }, [couponError, toast, dispatch]);
 
-  // Calculate totals with coupon discount
-  const calculateTotals = () => {
-    if (!cart?.products || cart.products.length === 0) {
-      return {
-        subtotal: 0,
-        discount: 0,
-        couponDiscountAmount: 0,
-        deliveryFee: 0,
-        total: 0,
-      };
-    }
-
-    const subtotal = cart.products.reduce(
-      (sum: number, item: CartItem) =>
-        sum + item.product.salesPrice * item.quantity,
-      0,
-    );
-
-    // Apply coupon discount if available
-    const couponDiscountAmount = couponDiscount
-      ? (subtotal * couponDiscount) / 100
-      : 0;
-    const regularDiscount = subtotal * 0.2; // Your existing 20% discount
-    const totalDiscount = regularDiscount + couponDiscountAmount;
-
-    // const selectedDelivery = deliveryTypes.find(
-    //   (d) => d.type === selectedDeliveryType,
-    // );
-    const selectedDelivery = deliveryTypes.find(
-      (d) => d.type === selectedDeliveryType,
-    );
-    const deliveryFee = selectedDelivery ? selectedDelivery.price : 0;
-    const total = subtotal - totalDiscount + deliveryFee;
-
-    return {
-      subtotal,
-      discount: regularDiscount,
-      couponDiscount: couponDiscountAmount,
-      deliveryFee,
-      total,
-      totalDiscount,
-    };
-  };
-
-  const {
-    subtotal,
-    discount,
-    couponDiscount: couponDiscountAmount,
-    deliveryFee,
-    total,
-  } = calculateTotals();
-
-  const handleDeliveryTypeSelect = (type: DeliveryType) => {
-    setSelectedDeliveryType(type);
-  };
+  // The server prices the order: the subtotal is the cart's (bulk tiers
+  // included), the coupon is checked here and claimed with the order, and
+  // shipping is added when the order is placed.
+  const subtotal = cart?.subtotal ?? 0;
+  const couponDiscountAmount = couponDiscount
+    ? Math.round(subtotal * couponDiscount) / 100
+    : 0;
+  const total = subtotal - couponDiscountAmount;
 
   const handleAddressSelect = (addressId: string) => {
     const address = addresses.find((addr) => addr._id === addressId);
@@ -216,12 +127,7 @@ const Checkout: React.FC = () => {
       return;
     }
 
-    dispatch(
-      applyCoupon({
-        code: couponCode.trim(),
-        userId: userId,
-      }),
-    );
+    dispatch(applyCoupon({ code: couponCode.trim() }));
   };
 
   const handleRemoveCoupon = () => {
@@ -229,136 +135,38 @@ const Checkout: React.FC = () => {
     dispatch(clearCoupon());
   };
 
-  const pollPaymentStatus = async (transactionReference: string): Promise<void> => {
-    const MAX_ATTEMPTS = 10;
-    const INTERVAL_MS = 3000;
-
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, INTERVAL_MS));
-      try {
-        const res = await axiosInstance.get(`/checkout/fc/status/${transactionReference}`);
-        const { status } = res.data;
-
-        if (status === "success") {
-          toast("Payment successful! Your order is being processed.", "success", 6000);
-          return;
-        }
-        if (status === "failed") {
-          toast("Payment failed. Please try again or use a different method.", "error");
-          return;
-        }
-        // still pending — keep polling
-      } catch {
-        if (attempt === MAX_ATTEMPTS - 1) {
-          toast("Could not verify payment. Please check your orders.", "warning");
-        }
-      }
-    }
-
-    // timed out without success or failure
-    toast("Payment is still being processed. Check your orders shortly.", "warning");
-  };
-
   const handleCheckout = async () => {
     if (!selectedAddress) {
       toast("Please select a delivery address", "warning");
-      return;
-    }
-    if (!selectedDeliveryType) {
-      toast("Please select a delivery method", "warning");
       return;
     }
     if (!cart?.products || cart.products.length === 0) {
       toast("Your cart is empty", "warning");
       return;
     }
-    if (!userId) {
-      toast("Session expired — please log in again.", "error");
-      navigate("/login");
-      return;
-    }
-
-    const hasOutOfStockItems = cart.products.some(
-      (item) => item.product.stockStatus !== "In Stock",
-    );
-
-    if (hasOutOfStockItems) {
+    if (cart.products.some((item) => item.product.stockStatus !== "In Stock")) {
       toast("Remove out-of-stock items before checking out.", "warning");
       navigate("/cart");
       return;
     }
 
     setWidgetLoading(true);
-
     try {
-      // Step 1: Create order — backend resolves all pricing server-side
-      const orderRes = await axiosInstance.post("/orders", {
-        items: cart!.products.map((item: CartItem) => ({
-          productId: item.product._id,
-          quantity: item.quantity,
-        })),
+      // 1. Place the order from the cart: the server works out every price,
+      //    the shipping fee and the coupon. The cart is cleared once paid.
+      const order = await placeOrder({
         deliveryAddress: selectedAddress._id,
         ...(appliedCouponCode && { couponCode: appliedCouponCode }),
         ...(deliveryInstructions.trim() && { instruction: deliveryInstructions.trim() }),
       });
-      const orderId: string = orderRes.data.order._id;
-      const serverAmount: number = orderRes.data.order.totalAmount;
-
-      // Step 2: Initiate FirstChekout transaction — backend returns ref + confirmed amount
-      const initiateRes = await axiosInstance.post("/checkout/fc/initiate", { orderId });
-      console.log("[Checkout] initiate response:", initiateRes.data);
-      const paymentReference: string = initiateRes.data.paymentReference;       // UUID — widget ref
-      const transactionReference: string = initiateRes.data.transactionReference; // TX-... — status check
-      const paymentAmount: number = initiateRes.data.amount ?? serverAmount;
-      console.log("[Checkout] paymentReference:", paymentReference, "| transactionReference:", transactionReference);
-
-      // Step 3: Open the widget — poll status endpoint when it closes successfully
-      await FBNCheckout.initiateTransactionAsync(
-        {
-          live: process.env.REACT_APP_FIRSTBANK_LIVE === "true",
-          ref: paymentReference,
-          amount: paymentAmount,
-          customer: {
-            firstname: selectedAddress.firstName,
-            lastname: selectedAddress.lastName,
-            email: selectedAddress.email,
-            id: userId,
-          },
-          fees: [],
-          meta: { orderId },
-          publicKey: process.env.REACT_APP_FIRSTBANK_PUBLIC_KEY || "",
-          description: `Payment for order ${orderId}`,
-          currency: "NGN",
-          callback: async (data: any) => {
-            console.log("[Checkout] widget callback:", data);
-            // Widget SDK failed to reach FirstBank (CORS / network error)
-            if (data?.status === "error") {
-              toast("Payment could not be started. Please try again.", "error");
-              setWidgetLoading(false);
-              return;
-            }
-            // On success the iframe provides the TX-... reference; fall back to what we have
-            const ref = data?.reference || transactionReference || paymentReference;
-            await pollPaymentStatus(ref);
-            setWidgetLoading(false);
-          },
-          onClose: () => {
-            setWidgetLoading(false);
-          },
-          options: ["CARD", "QR", "WALLET", "ACCOUNT"],
-        },
-        {
-          BaseFrame: process.env.REACT_APP_FIRSTBANK_BASE_FRAME || "",
-          InitiatePaymentURI: process.env.REACT_APP_FIRSTBANK_INITIATE_URI || "",
-          ImageLogoURL: process.env.REACT_APP_FIRSTBANK_LOGO_URL || undefined,
-        },
-      );
+      // 2. Open a hosted checkout and send the buyer there. Bachs brings them
+      //    back to /orders/:id, which confirms the payment.
+      const checkout = await startCheckout(order._id);
+      dispatch(clearCoupon());
+      window.location.assign(checkout.checkoutUrl);
     } catch (error: any) {
       setWidgetLoading(false);
-      toast(
-        error?.response?.data?.message || "Something went wrong. Please try again.",
-        "error",
-      );
+      toast(getApiErrorMessage(error, "Something went wrong. Please try again."), "error");
     }
   };
 
@@ -377,7 +185,7 @@ const Checkout: React.FC = () => {
               <div className="flex gap-6 items-center">
                 <div className="lg:border lg:rounded-2xl lg:px-5 py-4 lg:py-3">
                   <img
-                    src={item.product.images[0] || "/tyres.svg"}
+                    src={item.product.image || "/tyres.svg"}
                     alt={item.product.name}
                     className="w-[80px] h-[80px] object-cover"
                   />
@@ -387,12 +195,8 @@ const Checkout: React.FC = () => {
                     <p className="text-xs text-customBrown font-normal">
                       {item.product.name}
                     </p>
-                    <p className="text-xs text-customGray3 hidden lg:block">
-                      Delivery fee:{" "}
-                      <span className="text-[#15B70D] font-semibold">Free</span>
-                    </p>
                     <p className="text-sm font-semibold text-customBrown">
-                      ₦{item.product.salesPrice.toLocaleString()}{" "}
+                      ₦{item.unitPrice.toLocaleString()}{" "}
                       <span className="text-customGray3">per item</span>
                     </p>
                   </div>
@@ -402,9 +206,7 @@ const Checkout: React.FC = () => {
                     </p>
                     <p className="text-xs lg:text-base lg:text-primary text-customGray3 font-bold">
                       (₦
-                      {(
-                        item.product.salesPrice * item.quantity
-                      ).toLocaleString()}
+                      {item.totalPrice.toLocaleString()}
                       )
                     </p>
                   </div>
@@ -572,69 +374,16 @@ const Checkout: React.FC = () => {
               </div>
             )}
 
-            {/* Delivery Shipping */}
+            {/* Delivery */}
             <div className="pt-8">
               <h3 className="text-sm text-customGray1 pb-3 font-semibold">
-                Delivery Shipping
+                Delivery
               </h3>
-              <div className="space-y-4">
-                {deliveryTypes.map((deliveryType) => (
-                  <div
-                    key={deliveryType.type}
-                    className={`
-                      border rounded-lg p-4 cursor-pointer transition-all duration-300
-                      ${selectedDeliveryType === deliveryType.type
-                        ? "border-[#003366]"
-                        : "border-[#E3E6EA] hover:border-blue-300"
-                      }
-                    `}
-                    onClick={() => handleDeliveryTypeSelect(deliveryType.type)}
-                  >
-                    <div className="flex items-center">
-                      <div
-                        className={`
-                          w-5 h-5 rounded-full border-2 flex items-center justify-center mr-3
-                          ${selectedDeliveryType === deliveryType.type
-                            ? "border-[#003366] bg-[#003366] text-white"
-                            : "border-[#E3E6EA]"
-                          }
-                        `}
-                      >
-                        {selectedDeliveryType === deliveryType.type && (
-                          <span className="text-xs">✓</span>
-                        )}
-                      </div>
-                      <div className="flex justify-between w-full">
-                        <h3
-                          className={`font-normal text-sm ${selectedDeliveryType === deliveryType.type
-                              ? "text-customBrown"
-                              : "text-[#5E5E5E]"
-                            }`}
-                        >
-                          ₦{deliveryType.price.toLocaleString()}{" "}
-                          <span className="inline-block bg-gray-200 h-2 w-2 mb-[2px] rounded-full"></span>{" "}
-                          {deliveryType.label}
-                        </h3>
-                        {deliveryType.recommendation && (
-                          <div className="px-2 py-[5px] rounded-md bg-[#BFCCD8]">
-                            <p className="text-xs text-primary">
-                              {deliveryType.recommendation}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <p
-                      className={`text-sm mt-2 pl-8 ${selectedDeliveryType === deliveryType.type
-                          ? "text-[#003366]"
-                          : "text-[#5E5E5E]"
-                        }`}
-                    >
-                      {deliveryType.description}
-                    </p>
-                  </div>
-                ))}
-              </div>
+              <p className="text-sm text-customGray3">
+                The delivery fee is worked out from your address and added
+                when you place the order. You'll see the final amount before
+                you pay.
+              </p>
             </div>
           </section>
 
@@ -662,7 +411,7 @@ const Checkout: React.FC = () => {
                 Payment Methods
               </h3>
               <p className="text-sm text-customGray3 pb-3">
-                Select a payment method
+                You'll pay on a secure checkout page by card or bank transfer.
               </p>
               <div className="flex justify-between gap-4">
                 <div className="flex-1 border px-5 py-7 rounded-xl cursor-pointer hover:border-primary transition-colors">
@@ -694,13 +443,6 @@ const Checkout: React.FC = () => {
                     ₦{subtotal.toLocaleString()}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <p className="text-sm text-customGray3">Discount:</p>
-                  <span className="text-xs text-customBrown font-medium">
-                    (20%) -₦{discount.toLocaleString()}
-                  </span>
-                </div>
-
                 {/* Coupon Discount Display */}
                 {couponDiscount && (
                   <div className="flex justify-between items-center">
@@ -728,22 +470,13 @@ const Checkout: React.FC = () => {
                 )}
 
                 <div className="flex justify-between">
-                  <p className="text-sm text-customGray3 flex gap-2 items-center">
-                    Delivery
-                    {selectedDeliveryType && (
-                      <span className="text-[10px] text-primary font-medium flex gap-2 bg-[#BFCCD8] px-3 py-[2px] rounded-2xl">
-                        {selectedDeliveryType === DeliveryType.FastDelivery
-                          ? "fast"
-                          : "standard"}
-                      </span>
-                    )}
-                  </p>
-                  <span className="text-xs text-customBrown font-medium">
-                    ₦{deliveryFee.toLocaleString()}
+                  <p className="text-sm text-customGray3">Delivery</p>
+                  <span className="text-xs text-customGray3">
+                    Added when you place the order
                   </span>
                 </div>
                 <div className="flex justify-between text-sm font-semibold text-customBrown pb-2 border-b">
-                  <h3>Total</h3>
+                  <h3>Total before delivery</h3>
                   <p>₦{total.toLocaleString()}</p>
                 </div>
               </div>
@@ -794,7 +527,6 @@ const Checkout: React.FC = () => {
                 onClick={handleCheckout}
                 disabled={
                   !selectedAddress ||
-                  !selectedDeliveryType ||
                   cartLoading ||
                   widgetLoading ||
                   !cart?.products ||
@@ -808,7 +540,7 @@ const Checkout: React.FC = () => {
                     Processing...
                   </>
                 ) : (
-                  `Pay ₦${total.toLocaleString()}`
+                  "Place order and pay"
                 )}
               </button>
 

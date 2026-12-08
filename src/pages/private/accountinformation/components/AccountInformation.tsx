@@ -85,7 +85,7 @@ const AccountInformation = () => {
 
   // Get username/email for display
   const getUsername = () => {
-    return user?.email || user?.emailAddress || "";
+    return user?.email || "";
   };
   // Update activeItem when URL parameter changes
   // useEffect(() => {
