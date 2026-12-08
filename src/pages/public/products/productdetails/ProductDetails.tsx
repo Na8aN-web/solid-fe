@@ -9,7 +9,7 @@ import {
   fetchRelatedProducts,
 } from "../../../../store/slices/productSlice";
 import SuccessModal from "../../../../components/SuccessModal";
-import { Product } from "../types/product";
+import { Product } from "../../../../services/products/types";
 import { useNavigate } from "react-router-dom";
 import { addProductToCart } from "../../../../store/slices/cartSlice";
 import { FaStar } from "react-icons/fa";
@@ -235,7 +235,7 @@ const ProductDetails = () => {
 
               <PriceDisplay prices={priceCalculations} />
 
-              <StockIndicator quantity={quantityInStock} />
+              <StockIndicator quantity={quantityInStock} stockStatus={product.stockStatus} />
               {/* description */}
               <div>
                 <h3 className="text-sm text-shadeGray font-medium pb-2">
@@ -301,43 +301,67 @@ const ProductDetails = () => {
 };
 
 // Sub-Components
-const ProductImageGallery = ({
-  images,
-  name,
-}: {
-  images: string[];
-  name: string;
-}) => (
-  <div className="flex flex-col flex-1 items-center gap-16 w-full pt-24">
-    <div className="h-[220px] border">
-      {images.length > 0 ? (
-        <img
-          src={images[0]}
-          alt={name}
-          className="w-[220px] h-[220px] object-cover"
-        />
-      ) : (
-        <div className="w-[220px] h-[220px] flex items-center justify-center bg-gray-100">
-          <span>No Image</span>
+const ImageFallback = ({ size }: { size: string }) => (
+  <div className={`${size} flex items-center justify-center bg-gray-100 text-xs text-gray-400`}>
+    No image
+  </div>
+);
+
+/** One large image and a thumbnail per product image; broken links show a placeholder. */
+const ProductImageGallery = ({ images, name }: { images: string[]; name: string }) => {
+  const [selected, setSelected] = useState(0);
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
+  const list = images.filter(Boolean);
+
+  useEffect(() => {
+    setSelected(0);
+    setFailed({});
+  }, [images]);
+
+  const markFailed = (src: string) => setFailed((prev) => ({ ...prev, [src]: true }));
+  const current = list[selected];
+
+  return (
+    <div className="flex flex-col flex-1 items-center gap-8 w-full pt-8 lg:pt-16">
+      <div className="w-full max-w-[320px] aspect-square border rounded flex items-center justify-center bg-white">
+        {current && !failed[current] ? (
+          <img
+            src={current}
+            alt={name}
+            onError={() => markFailed(current)}
+            className="w-full h-full object-contain"
+          />
+        ) : (
+          <ImageFallback size="w-full h-full" />
+        )}
+      </div>
+      {list.length > 1 && (
+        <div className="flex items-center gap-3 flex-wrap justify-center w-full">
+          {list.map((src, i) => (
+            <button
+              type="button"
+              key={`${src}-${i}`}
+              onClick={() => setSelected(i)}
+              aria-label={`Show image ${i + 1} of ${name}`}
+              className={`border p-2 rounded ${i === selected ? "border-primary ring-1 ring-primary" : "border-gray-200"}`}
+            >
+              {failed[src] ? (
+                <ImageFallback size="w-[65px] h-[65px]" />
+              ) : (
+                <img
+                  src={src}
+                  alt=""
+                  onError={() => markFailed(src)}
+                  className="w-[65px] h-[65px] object-contain"
+                />
+              )}
+            </button>
+          ))}
         </div>
       )}
     </div>
-    <div className="flex items-center justify-between w-full">
-      {[0, 1, 1].map((index, i) => (
-        <div
-          key={i}
-          className="border px-4 py-4 rounded flex justify-center items-center"
-        >
-          <img
-            src={images[index] || images[0]}
-            alt={`${name} thumbnail ${i + 1}`}
-            className="w-[65px] h-[65px] object-cover"
-          />
-        </div>
-      ))}
-    </div>
-  </div>
-);
+  );
+};
 
 const ShareSection = () => (
   <div className="flex justify-between flex-1 items-center pt-8">
@@ -378,41 +402,60 @@ const StarRating = ({
 const PriceDisplay = ({ prices }: { prices: any }) => (
   <>
     <p className="text-xl text-customBrown">
-      ₦{prices.pricePerUnit}.00
-      <span className="text-sm text-customGray3 line-through ml-2">
-        ₦{prices.regularPricePerUnit}.00
-      </span>
+      ₦{prices.pricePerUnit.toLocaleString()}
+      {prices.discountPercentage > 0 && (
+        <span className="text-sm text-customGray3 line-through ml-2">
+          ₦{prices.regularPricePerUnit.toLocaleString()}
+        </span>
+      )}
     </p>
-    <p className="text-xs text-customGray3">
-      You save ₦{prices.totalDiscount} ({prices.discountPercentage}%)
-    </p>
+    {prices.discountPercentage > 0 && (
+      <p className="text-xs text-customGray3">
+        You save ₦{(prices.regularPricePerUnit - prices.pricePerUnit).toLocaleString()} (
+        {prices.discountPercentage}%)
+      </p>
+    )}
   </>
 );
 
-const StockIndicator = ({ quantity }: { quantity: number }) => (
-  <div className="flex gap-2 items-center">
-    <img src="/vector.svg" alt="Stock indicator" />
-    <span className="text-xs text-[#F24844]">{quantity} Units left</span>
-  </div>
-);
+const StockIndicator = ({ quantity, stockStatus }: { quantity: number; stockStatus?: string }) => {
+  if (stockStatus === "Out of Stock" || quantity <= 0) {
+    return <p className="text-xs font-medium text-[#F24844]">Out of stock</p>;
+  }
+  const low = quantity <= 10;
+  return (
+    <div className="flex gap-2 items-center">
+      <span className={`inline-block w-2 h-2 rounded-full ${low ? "bg-[#F24844]" : "bg-green-600"}`} />
+      <span className={`text-xs ${low ? "text-[#F24844]" : "text-green-700"}`}>
+        {low ? `Only ${quantity} units left` : `In stock (${quantity} units)`}
+      </span>
+    </div>
+  );
+};
 
 const DeliveryWarrantyInfo = () => (
   <div className="space-y-2 px-2 border rounded-xl">
     <InfoRow
       icon="/delivery.svg"
       title="Delivery"
-      description="Estimated delivery time 1-9 business days"
+      description="The delivery fee is worked out from your address at checkout."
+      to="/help?topic=delivery"
+      linkText="How delivery works"
     />
     <InfoRow
       icon="/warranty.svg"
       title="Warranty"
-      description="Warranty information unavailable for this item."
+      description="Questions about a part's warranty? Contact us before you order."
+      to="/contact"
+      linkText="Contact us"
       hasBorder
     />
     <InfoRow
       icon="/return-policy.svg"
       title="Return Policy"
-      description="Eligible items can be returned for free within 7 days of delivery"
+      description="Wrong, faulty or doesn't fit? See how returns and refunds work."
+      to="/help?topic=return-request"
+      linkText="Returns & refunds"
     />
   </div>
 );
@@ -421,20 +464,25 @@ const InfoRow = ({
   icon,
   title,
   description,
+  to,
+  linkText,
   hasBorder = false,
 }: {
   icon: string;
   title: string;
   description: string;
+  to: string;
+  linkText: string;
   hasBorder?: boolean;
 }) => (
-  <div
-    className={`flex gap-6 items-center py-4 ${hasBorder ? "border-t border-b" : ""}`}
-  >
-    <img src={icon} alt={title} />
+  <div className={`flex gap-6 items-center py-4 ${hasBorder ? "border-t border-b" : ""}`}>
+    <img src={icon} alt="" />
     <div className="space-y-1">
       <h4 className="text-customBrown text-sm font-bold">{title}</h4>
       <p className="text-xs text-shadeGray">{description}</p>
+      <Link to={to} className="text-xs text-primary underline">
+        {linkText}
+      </Link>
     </div>
   </div>
 );
@@ -518,10 +566,6 @@ const OrderDetails = ({ quantityCount, setQuantityCount, prices }: any) => (
       <div className="flex justify-between">
         <p className="text-sm text-customGray3 flex gap-2 items-center">
           Discount
-          <span className="text-[10px] text-customBrown font-meduim flex gap-2 bg-[#BFCCD8] px-3 py-[2px] rounded-2xl">
-            standard
-            <img src="/standardarrow.svg" alt="Discount Type" />
-          </span>
         </p>
         <span className="text-sm text-green-600 font-meduim">
           -{prices.discountPercentage}% (₦{prices.totalDiscount})
@@ -539,14 +583,28 @@ const OrderDetails = ({ quantityCount, setQuantityCount, prices }: any) => (
 );
 
 const DeliveryReturnsSection = () => (
-  <div className="border-b pb-1">
-    <h3 className="text-sm text-customBrown border-b leading-8 mb-6">
-      Delivery & Returns
-    </h3>
-    <p className="text-sm text-customGray3 font-normal">
-      Same day delivery available in
+  <div className="border-b pb-4">
+    <h3 className="text-sm text-customBrown border-b leading-8 mb-4">Delivery & Returns</h3>
+    <p className="text-sm text-customGray3 pb-3">
+      Choose your delivery address and apply coupon codes at checkout.
     </p>
-    <span className="text-sm text-customGray3 font-semibold">Lagos</span>
+    <ul className="space-y-2 text-sm">
+      <li>
+        <Link to="/help?topic=delivery" className="text-primary underline">
+          Delivery options and fees
+        </Link>
+      </li>
+      <li>
+        <Link to="/help?topic=track-order" className="text-primary underline">
+          Tracking your order
+        </Link>
+      </li>
+      <li>
+        <Link to="/help?topic=return-request" className="text-primary underline">
+          Returns & refunds
+        </Link>
+      </li>
+    </ul>
   </div>
 );
 
@@ -560,56 +618,7 @@ const OrderForm = ({
   const isOutOfStock = stockStatus === "Out of Stock";
   return (
     <form className="py-6">
-      <div className="flex flex-col border-b pb-6">
-        <label htmlFor="address" className="text-sm text-customGray3 pb-3">
-          Choose your location
-        </label>
-        <div className="relative">
-          <img
-            src="/address-marker-outline.svg"
-            alt=""
-            className="w-4 absolute left-4 top-4"
-          />
-          <input
-            type="text"
-            id="address"
-            placeholder="Enter an address"
-            className="border h-12 px-10 w-full rounded-lg"
-          />
-          <img
-            src="/standardarrow.svg"
-            alt=""
-            className="w-4 absolute right-4 bottom-4"
-          />
-        </div>
-      </div>
-
-      <div className="flex flex-col border-b pb-6 pt-6">
-        <label htmlFor="coupon" className="text-sm text-customGray3 pb-3">
-          COUPON
-        </label>
-        <div className="relative">
-          <img
-            src="/address-marker-outline.svg"
-            alt=""
-            className="w-4 absolute left-4 top-4"
-          />
-          <input
-            type="text"
-            id="coupon"
-            placeholder="Enter Code Here"
-            className="border h-12 px-10 w-full rounded-lg"
-          />
-          <button
-            type="button"
-            className="absolute right-4 bottom-4 text-xs text-customGold"
-          >
-            APPLY COUPON
-          </button>
-        </div>
-      </div>
-
-      <div className="pt-6 pb-4 border-b space-y-2">
+      <div className="pb-4 border-b space-y-2">
         <div className="flex justify-between">
           <p className="text-sm text-customGray3">Subtotal:</p>
           <span className="text-sm text-customBrown font-meduim">
@@ -782,8 +791,8 @@ const DescriptionSection = ({ product, isOpen, setIsOpen }: any) => (
           <strong>Weight:</strong> {product.weight || 0} kg
         </li>
         <li>
-          <strong>Dimensions (L×B×W):</strong> {product.packageSize?.length} ×{" "}
-          {product.packageSize?.breadth} × {product.packageSize?.width} cm
+          <strong>Dimensions (L×W×H):</strong> {product.packageSize?.length || 0} ×{" "}
+          {product.packageSize?.width || 0} × {product.packageSize?.height || 0} cm
         </li>
         <li>
           <strong>Rating:</strong> {product.rating?.toFixed(1) || "0.0"} / 5 (
@@ -792,9 +801,17 @@ const DescriptionSection = ({ product, isOpen, setIsOpen }: any) => (
         <li>
           <strong>SKU:</strong> {product.sku || "N/A"}
         </li>
-        <li>
-          <strong>Store:</strong> {product.store || "Unknown Store"}
-        </li>
+        {Array.isArray(product.fitments) && product.fitments.length > 0 && (
+          <li>
+            <strong>Fits:</strong>{" "}
+            {product.fitments
+              .map(
+                (f: any) =>
+                  `${f.maker?.name ?? ""} ${f.model?.name ?? ""}${f.engine?.name ? ` ${f.engine.name}` : ""} (${f.yearFrom}–${f.yearTo})`
+              )
+              .join("; ")}
+          </li>
+        )}
       </ul>
     </div>
   </section>
@@ -820,7 +837,7 @@ const SpecsSection = ({ product, isOpen, setIsOpen }: any) => (
             <tr>
               <th className="border py-3 px-2 text-left">Dimensions</th>
               <td className="border py-3 px-2 text-left">
-                {`${product.packageSize?.length || 0} cm x ${product.packageSize?.breadth || 0} cm x ${product.packageSize?.width || 0} cm`}
+                {`${product.packageSize?.length || 0} cm x ${product.packageSize?.width || 0} cm x ${product.packageSize?.height || 0} cm`}
               </td>
             </tr>
             <tr>
@@ -867,7 +884,7 @@ const SpecsSection = ({ product, isOpen, setIsOpen }: any) => (
           <tbody>
             <tr className="divide-x">
               <td className="w-1/4 py-3 px-2 text-center">
-                {`${product.packageSize?.length || 0} cm x ${product.packageSize?.breadth || 0} cm x ${product.packageSize?.width || 0} cm`}
+                {`${product.packageSize?.length || 0} cm x ${product.packageSize?.width || 0} cm x ${product.packageSize?.height || 0} cm`}
               </td>
               <td className="w-1/4 py-3 px-2 text-center">
                 {product.weight || 0} kg

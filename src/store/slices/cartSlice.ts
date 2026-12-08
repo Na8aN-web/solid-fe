@@ -1,6 +1,15 @@
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
-import { cartState, Cart, CartItem } from "../../services/cart/types";
+import axiosInstance, { getApiErrorMessage } from "../../services/api/axios";
+import { normalizeCart } from "../../services/api/normalize";
+import { cartState, Cart } from "../../services/cart/types";
+
+/**
+ * The cart lives on the server for guests and signed-in users alike: a
+ * guest's is kept in the session cookie (hence `withCredentials` on the
+ * client), a signed-in user's in their account. At sign-in the API merges the
+ * guest's cart into the account's, so the client only has to reload it.
+ * Prices come back worked out for the caller (tiered for bulk buyers).
+ */
 
 const initialState: cartState = {
   cart: null,
@@ -8,374 +17,89 @@ const initialState: cartState = {
   error: null,
 };
 
-// Session storage key for guest cart
-const GUEST_CART_KEY = 'guest_cart';
-
-// Helper function to check if user is authenticated
-const isAuthenticated = (): boolean => {
-  const token = localStorage.getItem('authToken') || sessionStorage.getItem('authToken');
-  return !!token;
-};
-
-// Helper functions for guest cart management
-const getGuestCart = (): Cart | null => {
-  try {
-    const cartData = sessionStorage.getItem(GUEST_CART_KEY);
-    if (!cartData) return null;
-    return JSON.parse(cartData);
-  } catch (error) {
-    console.error('Error reading guest cart:', error);
-    return null;
-  }
-};
-
-const saveGuestCart = (cart: Cart): void => {
-  try {
-    sessionStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
-  } catch (error) {
-    console.error('Error saving guest cart:', error);
-  }
-};
-
-const clearGuestCart = (): void => {
-  try {
-    sessionStorage.removeItem(GUEST_CART_KEY);
-  } catch (error) {
-    console.error('Error clearing guest cart:', error);
-  }
-};
-
-// Helper function to create empty cart structure
-const createEmptyCart = (): Cart => ({
-  products: [],
-  total: 0,
-  _id: 'guest',
-  user: 'guest',
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString()
-});
-
-// Helper function to normalize cart response
-const normalizeCartResponse = (data: any): Cart => {
-  if (data.cart) {
-    return data.cart;
-  }
-
-  if (data.products) {
-    return {
-      products: data.products,
-      total: data.total || data.products.reduce((sum: number, item: any) =>
-        sum + (item.totalPrice || 0), 0
-      ),
-      _id: data._id || '',
-      user: data.user || ''
-    } as Cart;
-  }
-
-  return data as Cart;
-};
-
-// Fetch cart - loads guest cart for non-authenticated users, backend cart for authenticated users
-export const fetchUserCart = createAsyncThunk(
+export const fetchUserCart = createAsyncThunk<Cart, void, { rejectValue: string }>(
   "cart/fetchUserCart",
   async (_, { rejectWithValue }) => {
-    // If not authenticated, return guest cart from session storage
-    if (!isAuthenticated()) {
-      const guestCart = getGuestCart();
-      return guestCart || createEmptyCart();
-    }
-
-    // Authenticated: fetch from backend
     try {
-      const response = await axiosInstance.get<any>("/cart");
-      const normalizedCart = normalizeCartResponse(response.data);
-      return normalizedCart;
+      const response = await axiosInstance.get("/cart");
+      return normalizeCart(response.data);
     } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to fetch cart"
-      );
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch cart"));
     }
   }
 );
 
-// Add product to cart
-export const addProductToCart = createAsyncThunk(
-  "cart/addProductToCart",
-  async (
-    { productId, quantity, productData }: { productId: string; quantity: number; productData?: any },
-    { rejectWithValue, getState }
-  ) => {
-    // Guest user: handle locally only
-    if (!isAuthenticated()) {
-      try {
-        const state = getState() as any;
-        let currentCart = state.cart.cart || getGuestCart() || createEmptyCart();
-
-        // Ensure we have product data for guest cart
-        if (!productData) {
-          return rejectWithValue("Product data is required for adding to cart");
-        }
-
-        const updatedCart = {
-          ...currentCart,
-          products: [...currentCart.products]
-        };
-
-        // Check if product already exists in cart
-        const existingItemIndex = updatedCart.products.findIndex(
-          (item: CartItem) => item.product._id === productId
-        );
-
-        if (existingItemIndex >= 0) {
-          // Update quantity of existing item
-          updatedCart.products[existingItemIndex] = {
-            ...updatedCart.products[existingItemIndex],
-            quantity: updatedCart.products[existingItemIndex].quantity + quantity,
-            totalPrice: updatedCart.products[existingItemIndex].product.salesPrice *
-              (updatedCart.products[existingItemIndex].quantity + quantity)
-          };
-        } else {
-          // Add new item
-          updatedCart.products.push({
-            product: {
-              _id: productData._id,
-              name: productData.name,
-              images: productData.images || [productData.image] || [],
-              salesPrice: productData.salesPrice || productData.displayPrice || productData.price,
-              stockStatus: productData.stockStatus || 'In Stock',
-              brand: productData.brand || {
-                _id: productData.maker || 'unknown',
-                name: productData.maker || 'Unknown'
-              }
-            },
-            quantity,
-            totalPrice: (productData.salesPrice || productData.displayPrice || productData.price) * quantity
-          } as CartItem);
-        }
-
-        // Recalculate total
-        updatedCart.total = updatedCart.products.reduce(
-          (sum: number, item: CartItem) => sum + item.totalPrice,
-          0
-        );
-
-        // Save to session storage
-        saveGuestCart(updatedCart);
-        return updatedCart;
-      } catch (error: any) {
-        console.error('Error adding to guest cart:', error);
-        return rejectWithValue("Failed to add product to guest cart");
-      }
-    }
-
-    // Authenticated: use backend
-    try {
-      const response = await axiosInstance.post<any>("/cart/add", {
-        productId,
-        quantity,
-      });
-      const normalizedCart = normalizeCartResponse(response.data);
-      return normalizedCart;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to add product to cart"
-      );
-    }
+export const addProductToCart = createAsyncThunk<
+  Cart,
+  // productData is accepted for older callers and ignored: the server prices the cart.
+  { productId: string; quantity?: number; productData?: any },
+  { rejectValue: string }
+>("cart/addProductToCart", async ({ productId, quantity = 1 }, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.post("/cart/items", { productId, quantity });
+    return normalizeCart(response.data);
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to add product to cart"));
   }
-);
+});
 
-// Remove product from cart
-export const removeProductFromCart = createAsyncThunk(
-  "cart/removeProductFromCart",
-  async ({ productId }: { productId: string }, { rejectWithValue, getState }) => {
-    // Guest user: handle locally only
-    if (!isAuthenticated()) {
-      try {
-        const state = getState() as any;
-        let currentCart = state.cart.cart || getGuestCart();
-
-        if (!currentCart) {
-          return rejectWithValue("Cart is empty");
-        }
-
-        const updatedCart = {
-          ...currentCart,
-          products: currentCart.products.filter(
-            (item: CartItem) => item.product._id !== productId
-          )
-        };
-
-        updatedCart.total = updatedCart.products.reduce(
-          (sum: number, item: CartItem) => sum + item.totalPrice,
-          0
-        );
-
-        // // Remove product from cart
-        // currentCart.products = currentCart.products.filter(
-        //   (item: CartItem) => item.product._id !== productId
-        // );
-
-        // // Recalculate total
-        // currentCart.total = currentCart.products.reduce(
-        //   (sum: number, item: CartItem) => sum + item.totalPrice,
-        //   0
-        // );
-
-        saveGuestCart(updatedCart);
-        return updatedCart;
-      } catch (error: any) {
-        console.error('Error removing from guest cart:', error);
-        return rejectWithValue("Failed to remove product from guest cart");
-      }
-    }
-
-    // Authenticated: use backend
-    try {
-      const response = await axiosInstance.delete<any>(
-        `/cart/remove/${productId}`
-      );
-      const normalizedCart = normalizeCartResponse(response.data);
-      return normalizedCart;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to remove product from cart"
-      );
-    }
+export const removeProductFromCart = createAsyncThunk<
+  Cart,
+  { productId: string },
+  { rejectValue: string }
+>("cart/removeProductFromCart", async ({ productId }, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.delete(`/cart/items/${productId}`);
+    return normalizeCart(response.data);
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to remove product from cart"));
   }
-);
+});
 
-// Update cart item quantity
-export const updateCartItemQuantity = createAsyncThunk(
-  "cart/updateCartItemQuantity",
-  async (
-    { productId, quantity }: { productId: string; quantity: number },
-    { rejectWithValue, getState }
-  ) => {
-    // Guest user: handle locally only
-    if (!isAuthenticated()) {
-      try {
-        const state = getState() as any;
-        let currentCart = state.cart.cart;
-
-        if (!currentCart) {
-          return rejectWithValue("Cart is empty");
-        }
-
-        const updatedCart = {
-          ...currentCart,
-          products: [...currentCart.products] // Create a new array
-        };
-
-        // Find and update product quantity
-        const itemIndex = updatedCart.products.findIndex(
-          (item: CartItem) => item.product._id === productId
-        );
-
-        if (itemIndex === -1) {
-          return rejectWithValue("Product not found in cart");
-        }
-
-        updatedCart.products[itemIndex] = {
-          ...updatedCart.products[itemIndex],
-          quantity: quantity,
-          totalPrice: updatedCart.products[itemIndex].product.salesPrice * quantity
-        };
-
-        // Recalculate total
-        updatedCart.total = updatedCart.products.reduce(
-          (sum: number, item: CartItem) => sum + item.totalPrice,
-          0
-        );
-
-        saveGuestCart(updatedCart);
-        return updatedCart;
-      } catch (error: any) {
-        return rejectWithValue("Failed to update quantity in guest cart");
-      }
-    }
-
-    // Authenticated: use backend
-    try {
-      const response = await axiosInstance.put<any>("/cart/update", {
-        productId,
-        quantity,
-      });
-      const normalizedCart = normalizeCartResponse(response.data);
-      return normalizedCart;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to update cart item quantity"
-      );
-    }
+export const updateCartItemQuantity = createAsyncThunk<
+  Cart,
+  { productId: string; quantity: number },
+  { rejectValue: string }
+>("cart/updateCartItemQuantity", async ({ productId, quantity }, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.patch(`/cart/items/${productId}`, { quantity });
+    return normalizeCart(response.data);
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to update quantity"));
   }
-);
+});
 
-// Clear entire cart
-export const removeAllProductFromCart = createAsyncThunk(
-  "cart/removeAllProductFromCart",
-  async (_, { rejectWithValue }) => {
-    // Guest user: clear local cart only
-    if (!isAuthenticated()) {
-      clearGuestCart();
-      return null;
-    }
-
-    // Authenticated: use backend
-    try {
-      await axiosInstance.delete("/cart/clear");
-      return null;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to clear cart"
-      );
-    }
+export const removeAllProductFromCart = createAsyncThunk<
+  Cart,
+  void,
+  { rejectValue: string }
+>("cart/removeAllProductFromCart", async (_, { rejectWithValue }) => {
+  try {
+    const response = await axiosInstance.delete("/cart");
+    return normalizeCart(response.data);
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to clear cart"));
   }
-);
+});
 
-// Sync guest cart to backend when user logs in
-export const syncGuestCartToBackend = createAsyncThunk(
-  "cart/syncGuestCartToBackend",
-  async (_, { rejectWithValue }) => {
-    const guestCart = getGuestCart();
+/**
+ * After sign-in: the API has already merged the guest cart into the
+ * account's, so this just reloads it. Kept under its old name for callers.
+ */
+export const syncGuestCartToBackend = fetchUserCart;
 
-    if (!guestCart || guestCart.products.length === 0) {
-      // No guest cart to sync, just fetch backend cart
-      try {
-        const response = await axiosInstance.get<any>("/cart");
-        const normalizedCart = normalizeCartResponse(response.data);
-        clearGuestCart(); // Clear guest cart after sync
-        return normalizedCart;
-      } catch (error: any) {
-        return rejectWithValue("Failed to fetch cart after login");
-      }
-    }
-
-    try {
-      // Add all guest cart items to backend
-      const promises = guestCart.products.map((item: CartItem) =>
-        axiosInstance.post("/cart/add", {
-          productId: item.product._id,
-          quantity: item.quantity,
-        })
-      );
-
-      await Promise.all(promises);
-
-      // Fetch the updated cart
-      const response = await axiosInstance.get<any>("/cart");
-      const normalizedCart = normalizeCartResponse(response.data);
-
-      // Clear guest cart after successful sync
-      clearGuestCart();
-
-      return normalizedCart;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to sync cart"
-      );
-    }
-  }
-);
+const pending = (state: cartState) => {
+  state.loading = true;
+  state.error = null;
+};
+const fulfilled = (state: cartState, action: PayloadAction<Cart>) => {
+  state.loading = false;
+  state.cart = action.payload;
+};
+const rejected = (state: cartState, action: any) => {
+  state.loading = false;
+  state.error = action.payload || "Cart request failed";
+};
 
 const cartSlice = createSlice({
   name: "Cart",
@@ -386,166 +110,32 @@ const cartSlice = createSlice({
     },
     clearCart: (state) => {
       state.cart = null;
-      if (!isAuthenticated()) {
-        clearGuestCart();
-      }
     },
     setCartLoading: (state, action: PayloadAction<boolean>) => {
       state.loading = action.payload;
     },
-
-    // Reset cart to initial state
     resetCart: (state) => {
       state.cart = null;
       state.loading = false;
       state.error = null;
-      if (!isAuthenticated()) {
-        clearGuestCart();
-      }
-    },
-
-    // Update cart with product data
-    updateCartProductData: (
-      state,
-      action: PayloadAction<{ productId: string; productData: any }>
-    ) => {
-      if (state.cart && state.cart.products) {
-        state.cart.products = state.cart.products.map((item) =>
-          item.product._id === action.payload.productId
-            ? {
-              ...item,
-              product: {
-                ...item.product,
-                ...action.payload.productData,
-              },
-              totalPrice:
-                action.payload.productData.salesPrice * item.quantity,
-            }
-            : item
-        );
-        state.cart.total = state.cart.products.reduce(
-          (total, item) => total + item.totalPrice,
-          0
-        );
-
-        // Update session storage for guest users
-        if (!isAuthenticated() && state.cart) {
-          saveGuestCart(state.cart);
-        }
-      }
-    },
-
-    // Debug action to check current state
-    debugCartState: (state) => {
     },
   },
   extraReducers: (builder) => {
-    // Fetch user cart
-    builder
-      .addCase(fetchUserCart.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(fetchUserCart.fulfilled, (state, action) => {
-        state.loading = false;
-        state.cart = action.payload;
-      })
-      .addCase(fetchUserCart.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Cart fetch failed:", action.payload);
-      });
-
-    // Add product to cart
-    builder
-      .addCase(addProductToCart.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(addProductToCart.fulfilled, (state, action) => {
-        state.loading = false;
-        state.cart = action.payload;
-        state.error = null;
-      })
-      .addCase(addProductToCart.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Add to cart failed:", action.payload);
-      });
-
-    // Remove product from cart
-    builder
-      .addCase(removeProductFromCart.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(removeProductFromCart.fulfilled, (state, action) => {
-        state.loading = false;
-        state.cart = action.payload;
-      })
-      .addCase(removeProductFromCart.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Remove from cart failed:", action.payload);
-      });
-
-    // Update cart item quantity
-    builder
-      .addCase(updateCartItemQuantity.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(updateCartItemQuantity.fulfilled, (state, action) => {
-        state.loading = false;
-        state.cart = action.payload;
-      })
-      .addCase(updateCartItemQuantity.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Update quantity failed:", action.payload);
-      });
-
-    // Clear all products from cart
-    builder
-      .addCase(removeAllProductFromCart.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(removeAllProductFromCart.fulfilled, (state) => {
-        state.loading = false;
-        state.cart = null;
-      })
-      .addCase(removeAllProductFromCart.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Clear cart failed:", action.payload);
-      });
-
-    // Sync guest cart to backend
-    builder
-      .addCase(syncGuestCartToBackend.pending, (state) => {
-        state.loading = true;
-        state.error = null;
-      })
-      .addCase(syncGuestCartToBackend.fulfilled, (state, action) => {
-        state.loading = false;
-        state.cart = action.payload;
-      })
-      .addCase(syncGuestCartToBackend.rejected, (state, action) => {
-        state.loading = false;
-        state.error = action.payload as string;
-        console.error("Cart sync failed:", action.payload);
-      });
+    for (const thunk of [
+      fetchUserCart,
+      addProductToCart,
+      removeProductFromCart,
+      updateCartItemQuantity,
+      removeAllProductFromCart,
+    ]) {
+      builder
+        .addCase(thunk.pending, pending)
+        .addCase(thunk.fulfilled, fulfilled)
+        .addCase(thunk.rejected, rejected);
+    }
   },
 });
 
-export const {
-  clearCartError,
-  clearCart,
-  updateCartProductData,
-  debugCartState,
-  resetCart,
-  setCartLoading,
-} = cartSlice.actions;
+export const { clearCartError, clearCart, setCartLoading, resetCart } = cartSlice.actions;
 
 export default cartSlice.reducer;

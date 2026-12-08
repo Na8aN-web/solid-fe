@@ -4,7 +4,8 @@ import {
   createAsyncThunk,
   PayloadAction,
 } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
+import axiosInstance, { getApiErrorMessage } from "../../services/api/axios";
+import { normalizeProduct, normalizeProducts, toKobo } from "../../services/api/normalize";
 import {
   Product,
   ProductsResponse,
@@ -34,139 +35,140 @@ const initialState: ProductState = {
     maxPrice: 100000,
   },
   sortBy: "",
+  availableFilters: null,
 };
 
-export const fetchProducts = createAsyncThunk(
-  "products/fetchProducts",
-  async (
-    filters: {
-      categories?: string[];
-      brands?: string[];
-      vehicleTypes?: string[];
-      departments?: string[];
-      minPrice?: number;
-      maxPrice?: number;
-      page?: number;
-      limit?: number;
-      sortBy?: string;
-    } | void,
-    { rejectWithValue, getState }
-  ) => {
-    try {
-      const state = getState() as { products: ProductState };
-      const currentPage = filters?.page || state.products.currentPage;
-      const itemsPerPage = filters?.limit || state.products.itemsPerPage;
-      const sortBy = filters?.sortBy || state.products.sortBy;
+// ---------- helpers ----------
 
-      const params = new URLSearchParams();
+/** The UI's sort keys, as the API's `sort` values. */
+const SORT_MAP: Record<string, string> = {
+  "name-asc": "name",
+  "name-desc": "-name",
+  "price-asc": "price",
+  "price-desc": "-price",
+  "rating-desc": "-rating",
+  "rating-asc": "rating",
+  newest: "-createdAt",
+  oldest: "createdAt",
+};
+const API_SORTS = new Set([
+  "-createdAt", "createdAt", "price", "-price", "rating", "-rating", "name", "-name", "relevance",
+]);
+const toApiSort = (sort?: string, hasQuery = false): string | undefined => {
+  if (!sort) return undefined;
+  const mapped = SORT_MAP[sort] ?? sort;
+  if (!API_SORTS.has(mapped)) return undefined;
+  if (mapped === "relevance" && !hasQuery) return undefined;
+  return mapped;
+};
 
-      // Add pagination parameters
-      params.append('page', currentPage.toString());
-      params.append('limit', itemsPerPage.toString());
+export interface ProductListFilters {
+  q?: string;
+  categories?: string[];
+  brands?: string[];
+  vehicleTypes?: string[];
+  departments?: string[];
+  makers?: string[];
+  models?: string[];
+  engines?: string[];
+  year?: number;
+  rating?: number;
+  /** Naira. */
+  minPrice?: number;
+  /** Naira. */
+  maxPrice?: number;
+  stockStatus?: "In Stock" | "Out of Stock";
+  seller?: string;
+  page?: number;
+  limit?: number;
+  sortBy?: string;
+}
 
-      // Add sorting parameter (use 'sort' not 'sortBy' for backend)
-      if (sortBy) {
-        params.append('sort', sortBy);
-      }
-
-      // Add filters - each category ID as separate param
-      if (filters?.categories && filters.categories.length > 0) {
-        filters.categories.forEach(cat => params.append('category', cat));
-      }
-
-      // Add brand filters - each brand ID as separate param
-      if (filters?.brands && filters.brands.length > 0) {
-        filters.brands.forEach(brand => params.append('brand', brand));
-      }
-
-      // Add vehicle type filters
-      if (filters?.vehicleTypes && filters.vehicleTypes.length > 0) {
-        filters.vehicleTypes.forEach(type => params.append('vehicleType', type));
-      }
-
-      // Add department filters
-      if (filters?.departments && filters.departments.length > 0) {
-        filters.departments.forEach(dept => params.append('department', dept));
-      }
-
-      // Add price range filters
-      if (filters?.minPrice !== undefined) {
-        params.append('minPrice', filters.minPrice.toString());
-      }
-
-      if (filters?.maxPrice !== undefined) {
-        params.append('maxPrice', filters.maxPrice.toString());
-      }
-
-      const queryString = params.toString();
-      const url = queryString ? `/products?${queryString}` : '/products';
-
-      const response = await axiosInstance.get<ProductsResponse>(url);
-
-      return response.data;
-    } catch (error: any) {
-      console.error('Fetch products error:', error.response?.data || error.message);
-      
-      if (error.response) {
-        return rejectWithValue(
-          error.response.data.message || "Failed to fetch products"
-        );
-      }
-      return rejectWithValue("Network error. Please try again.");
-    }
+const buildListParams = (
+  filters: ProductListFilters,
+  page: number,
+  limit: number
+): URLSearchParams => {
+  const params = new URLSearchParams();
+  params.append("page", String(page));
+  params.append("limit", String(Math.min(Math.max(limit, 1), 100)));
+  const q = filters.q?.trim();
+  if (q && q.length >= 2) params.append("q", q);
+  const sort = toApiSort(filters.sortBy, !!q);
+  if (sort) params.append("sort", sort);
+  const lists: [string, string[] | undefined][] = [
+    ["category", filters.categories],
+    ["brand", filters.brands],
+    ["vehicleType", filters.vehicleTypes],
+    ["department", filters.departments],
+    ["maker", filters.makers],
+    ["model", filters.models],
+    ["engine", filters.engines],
+  ];
+  for (const [key, values] of lists) {
+    if (values && values.length > 0) params.append(key, values.join(","));
   }
-);
+  if (filters.year) params.append("year", String(filters.year));
+  if (filters.rating) params.append("rating", String(filters.rating));
+  if (filters.minPrice !== undefined && filters.minPrice > 0) {
+    params.append("minPrice", String(toKobo(filters.minPrice)));
+  }
+  if (filters.maxPrice !== undefined && filters.maxPrice > 0) {
+    params.append("maxPrice", String(toKobo(filters.maxPrice)));
+  }
+  if (filters.stockStatus) params.append("stockStatus", filters.stockStatus);
+  if (filters.seller) params.append("seller", filters.seller);
+  return params;
+};
 
-export const searchProducts = createAsyncThunk<
+/** A paginated product list from the API, cards normalized. */
+const toProductsResponse = (response: any): ProductsResponse => {
+  const pagination = response.meta?.pagination;
+  return {
+    products: normalizeProducts<Product>(response.data),
+    pagination: pagination ?? {
+      page: 1,
+      limit: Array.isArray(response.data) ? response.data.length : 0,
+      total: Array.isArray(response.data) ? response.data.length : 0,
+      totalPages: 1,
+      hasMore: false,
+    },
+    filters: response.meta?.filters,
+  };
+};
+
+// ---------- thunks ----------
+
+/** GET /products: the catalog (products on sale), with filters and search. */
+export const fetchProducts = createAsyncThunk<
   ProductsResponse,
-  SearchProductsQuery & { 
-    sortBy?: string;
-    categories?: string[];
-    brands?: string[];
-  }
->("products/search", async (params, { rejectWithValue, getState }) => {
+  ProductListFilters | void,
+  { rejectValue: string }
+>("products/fetchProducts", async (filters, { rejectWithValue, getState }) => {
   try {
     const state = getState() as { products: ProductState };
-    const page = params.page || state.products.currentPage;
-    const limit = params.limit || state.products.itemsPerPage;
-    const sortBy = params.sortBy || state.products.sortBy;
-
-    const requestParams = new URLSearchParams();
-    
-    // Add search name
-    if (params.name) {
-      requestParams.append('name', params.name);
-    }
-
-    // Add pagination
-    requestParams.append('page', page.toString());
-    requestParams.append('limit', limit.toString());
-
-    // Add sorting (use 'sort' not 'sortBy')
-    if (sortBy && sortBy.trim() !== "") {
-      requestParams.append('sort', sortBy);
-    }
-
-    // Add category filters
-    if (params.categories && params.categories.length > 0) {
-      params.categories.forEach(cat => requestParams.append('category', cat));
-    }
-
-    // Add brand filters
-    if (params.brands && params.brands.length > 0) {
-      params.brands.forEach(brand => requestParams.append('brand', brand));
-    }
-
-    const url = `/products/search?${requestParams.toString()}`;
-
-    const { data } = await axiosInstance.get<ProductsResponse>(url);
-    return data;
-  } catch (err: any) {
-    console.error('Search products error:', err?.response?.data || err?.message);
-    return rejectWithValue(
-      err?.response?.data ?? { message: "Failed to search products" }
+    const f = filters || {};
+    const params = buildListParams(
+      { ...f, sortBy: f.sortBy ?? state.products.sortBy },
+      f.page || state.products.currentPage,
+      f.limit || state.products.itemsPerPage
     );
+    const response = await axiosInstance.get(`/products?${params.toString()}`);
+    return toProductsResponse(response);
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to fetch products"));
   }
+});
+
+/** Search: GET /products?q= (words in any order, part numbers). */
+export const searchProducts = createAsyncThunk<
+  ProductsResponse,
+  SearchProductsQuery & ProductListFilters,
+  { rejectValue: string }
+>("products/search", async ({ name, ...filters }, { dispatch, rejectWithValue }) => {
+  const result = await dispatch(fetchProducts({ ...filters, q: name ?? filters.q }));
+  if (fetchProducts.fulfilled.match(result)) return result.payload;
+  return rejectWithValue((result.payload as string) || "Failed to search products");
 });
 
 export const fetchProductById = createAsyncThunk<
@@ -175,161 +177,76 @@ export const fetchProductById = createAsyncThunk<
   { rejectValue: string }
 >("product/fetchById", async (id, { rejectWithValue }) => {
   try {
-    const response = await axiosInstance.get<{ product: Product }>(
-      `/products/${id}`
-    );
-    return response.data;
+    const response = await axiosInstance.get(`/products/${id}`);
+    return { product: normalizeProduct<Product>(response.data) };
   } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to fetch products"
-      );
-    }
-    return rejectWithValue("Network error. Please try again.");
+    return rejectWithValue(getApiErrorMessage(error, "Failed to fetch product"));
   }
 });
 
-export const fetchRelatedProducts = createAsyncThunk<
-  Product[], // This should still be Product[] since we'll extract the products array
-  string,
-  { rejectValue: string }
->("products/fetchRelated", async (productId, { rejectWithValue }) => {
-  try {
-    const response = await axiosInstance.get<{ products: Product[] }>( // Update the response type
-      `/products/related/${productId}`
-    );
-    return response.data.products; // Extract the products array from the response
-  } catch (error: any) {
-    if (error.response) {
-      return rejectWithValue(
-        error.response.data.message || "Failed to fetch related products"
-      );
+export const fetchRelatedProducts = createAsyncThunk<Product[], string, { rejectValue: string }>(
+  "products/fetchRelated",
+  async (productId, { rejectWithValue }) => {
+    try {
+      const response = await axiosInstance.get(`/products/related/${productId}`);
+      return normalizeProducts<Product>(response.data);
+    } catch (error: any) {
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch related products"));
     }
-    return rejectWithValue("Network error. Please try again.");
   }
-});
+);
 
-export const fetchProductCount = createAsyncThunk(
+export const fetchProductCount = createAsyncThunk<number, void, { rejectValue: string }>(
   "products/fetchProductCount",
   async (_, { rejectWithValue }) => {
     try {
-      const response = await axiosInstance.get<{ productCount: number }>(
-        "/products/count"
-      );
-      return response.data.productCount;
+      const response = await axiosInstance.get<{ count: number }>("/products/count");
+      return response.data.count;
     } catch (error: any) {
-      if (error.response) {
-        return rejectWithValue(
-          error.response.data.message || "Failed to fetch product count"
-        );
-      }
-      return rejectWithValue("Network error. Please try again.");
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch product count"));
     }
   }
 );
 
-//new arrival product
-export const newProducts = createAsyncThunk<NewProduct[], void>(
-  "products/newProducts",
-  async (_, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.get<{ products: NewProduct[] }>(
-        "/products/new"
-      );
-      return response.data.products;
-    } catch (error: any) {
-      if (error.response) {
-        return rejectWithValue(
-          error.response.data.message || "Failed to fetch products"
-        );
+const shortList = (name: string, path: string, fallback: string) =>
+  createAsyncThunk<NewProduct[], number | void, { rejectValue: string }>(
+    `products/${name}`,
+    async (limit, { rejectWithValue }) => {
+      try {
+        const response = await axiosInstance.get(path, {
+          params: limit ? { limit } : undefined,
+        });
+        return normalizeProducts<NewProduct>(response.data);
+      } catch (error: any) {
+        return rejectWithValue(getApiErrorMessage(error, fallback));
       }
-      return rejectWithValue("Network error. Please try again.");
     }
-  }
-);
+  );
 
-export const featuredProducts = createAsyncThunk<NewProduct[], void>(
-  "products/featuredProducts",
-  async (_, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.get<{ products: NewProduct[] }>(
-        "/products/featured"
-      );
-      return response.data.products;
-    } catch (error: any) {
-      if (error.response) {
-        return rejectWithValue(
-          error.response.data.message || "Failed to fetch products"
-        );
-      }
-      return rejectWithValue("Network error. Please try again.");
-    }
-  }
-);
-
-export const dealsOfTheDay = createAsyncThunk<NewProduct[]>(
-  "products/dealsOfTheDay",
-  async (_, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.get<{ products: NewProduct[] }>(
-        "/products/deals"
-      );
-      return response.data.products;
-    } catch (error: any) {
-      if (error.response) {
-        return rejectWithValue(
-          error.response.data.message || "Failed to fetch products"
-        );
-      }
-      return rejectWithValue("Network error. Please try again.");
-    }
-  }
-);
+export const newProducts = shortList("newProducts", "/products/new", "Failed to fetch new products");
+export const featuredProducts = shortList("featuredProducts", "/products/featured", "Failed to fetch featured products");
+export const dealsOfTheDay = shortList("dealsOfTheDay", "/products/deals", "Failed to fetch deals");
+export const topRatedProducts = shortList("topRatedProducts", "/products/top", "Failed to fetch top products");
 
 export const fetchProductsByCategory = createAsyncThunk<
   ProductsResponse,
   { categoryId: string; page?: number; limit?: number },
   { rejectValue: string }
->(
-  "products/fetchByCategory",
-  async ({ categoryId, page, limit }, { rejectWithValue, getState }) => {
-    try {
-      const state = getState() as { products: ProductState };
-      const currentPage = page || state.products.currentPage;
-      const itemsPerPage = limit || state.products.itemsPerPage;
+>("products/fetchByCategory", async ({ categoryId, page, limit }, { dispatch, rejectWithValue }) => {
+  const result = await dispatch(fetchProducts({ categories: [categoryId], page, limit }));
+  if (fetchProducts.fulfilled.match(result)) return result.payload;
+  return rejectWithValue((result.payload as string) || "Failed to fetch products by category");
+});
 
-      const params = new URLSearchParams();
-      params.append("page", currentPage.toString());
-      params.append("limit", itemsPerPage.toString());
-
-      const response = await axiosInstance.get<ProductsResponse>(
-        `/products/category/${categoryId}?${params.toString()}`
-      );
-      return response.data;
-    } catch (err: any) {
-      return rejectWithValue(
-        err.response?.data.message || "Failed to fetch products by category"
-      );
-    }
+/** A brand's products, by the brand's id. */
+export const fetchProductsByBrand = createAsyncThunk<ProductsResponse, string, { rejectValue: string }>(
+  "products/fetchByBrand",
+  async (brandId, { dispatch, rejectWithValue }) => {
+    const result = await dispatch(fetchProducts({ brands: [brandId] }));
+    if (fetchProducts.fulfilled.match(result)) return result.payload;
+    return rejectWithValue((result.payload as string) || "Failed to fetch products by brand");
   }
 );
-
-export const fetchProductsByBrand = createAsyncThunk<
-  ProductsResponse,
-  string,
-  { rejectValue: string }
->("products/fetchByBrand", async (brandName, { rejectWithValue }) => {
-  try {
-    const response = await axiosInstance.get<ProductsResponse>(
-      `/products/brand/${encodeURIComponent(brandName)}`
-    );
-    return response.data; // This returns the full ProductsResponse object
-  } catch (error: any) {
-    return rejectWithValue(
-      error.response?.data.message || "Failed to fetch products by brand"
-    );
-  }
-});
 
 const productSlice = createSlice({
   name: "products",
@@ -399,8 +316,8 @@ const productSlice = createSlice({
     builder.addCase(fetchProducts.fulfilled, (state, action) => {
       state.loading = false;
       state.products = action.payload.products;
-      // Use the total from pagination, not the products array length
-      state.totalProducts = action.payload.pagination?.total;
+      state.totalProducts = action.payload.pagination.total;
+      if (action.payload.filters) state.availableFilters = action.payload.filters;
     });
     builder.addCase(fetchProducts.rejected, (state, action) => {
       state.loading = false;
@@ -491,8 +408,8 @@ const productSlice = createSlice({
     });
     builder.addCase(fetchProductsByCategory.fulfilled, (state, action) => {
       state.loading = false;
-      state.products = action.payload.products; // Access products from the response
-      state.totalProducts = action.payload.pagination.total; // Use the total from pagination
+      state.products = action.payload.products;
+      state.totalProducts = action.payload.pagination.total;
     });
     builder.addCase(fetchProductsByCategory.rejected, (state, action) => {
       state.loading = false;
@@ -505,8 +422,8 @@ const productSlice = createSlice({
     });
     builder.addCase(fetchProductsByBrand.fulfilled, (state, action) => {
       state.loading = false;
-      state.products = action.payload.products; // Access products from the response
-      state.totalProducts = action.payload.pagination.total; // Use the total from pagination
+      state.products = action.payload.products;
+      state.totalProducts = action.payload.pagination.total;
     });
     builder.addCase(fetchProductsByBrand.rejected, (state, action) => {
       state.loading = false;
@@ -521,7 +438,7 @@ const productSlice = createSlice({
     builder.addCase(searchProducts.fulfilled, (state, action) => {
       state.loading = false;
       state.products = action.payload.products;
-      state.totalProducts = action.payload.pagination?.total;
+      state.totalProducts = action.payload.pagination.total;
     });
     builder.addCase(searchProducts.rejected, (state, action) => {
       state.loading = false;

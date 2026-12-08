@@ -22,7 +22,7 @@ import Account from "./pages/private/accountinformation/Account";
 import Checkout from "./pages/private/shoppingcart/Checkout";
 import PrivateRoute from "./components/PrivateRoute";
 import { useAppDispatch } from "./store/hooks";
-import { setUser, setAuthenticated } from "./store/slices/authSlice";
+import { setUser, setAuthenticated, fetchCurrentUser } from "./store/slices/authSlice";
 import { useEffect } from "react";
 import ContactUs from "./pages/public/contactus/ContactUs";
 import RateReviewProduct from "./pages/private/accountinformation/components/rating/RateReviewProduct";
@@ -56,10 +56,12 @@ import ReportsAnalytics from "./pages/admin/report/Report";
 import SendNotifications from "./pages/admin/notifications/SendNotifications";
 import SentNotifications from "./pages/admin/notifications/SentNotifications";
 
-import GoogleCallback from "./services/GoogleCallback";
+import GoogleAuthRedirectHandler from "./services/GoogleCallback";
+import OrderPayment from "./pages/private/orders/OrderPayment";
 
 import { useAppSelector } from "./store/hooks";
 import { Navigate } from "react-router-dom";
+import { isFullAdmin, isSeller } from "./utils/roleUtils";
 
 interface AdminRouteProps {
   children: React.ReactNode;
@@ -98,7 +100,7 @@ const UnauthorizedAccess: React.FC<UnauthorizedAccessProps> = ({
       </h2>
       <p className="text-gray-600 mb-6">
         This page is only available to full administrators. As a{" "}
-        {userRole === "SubDistributor" ? "Subdistributor" : userRole}, you don't
+        {userRole === "SubDistributor" ? "Sub-distributor" : userRole}, you don't
         have permission to access this resource.
       </p>
       <div className="space-y-3">
@@ -159,9 +161,8 @@ function App() {
     }
 
     // Check if user has admin access (either SubDistributor or full Admin)
-    const isAdmin = user.role === "Admin" || user.role === "SuperAdmin";
-    const isSubDistributor =
-      user.role === "SubDistributor" || user.role === "sub-distributors";
+    const isAdmin = isFullAdmin(user);
+    const isSubDistributor = isSeller(user);
 
     // If user doesn't have any admin access, redirect to home
     if (!isAdmin && !isSubDistributor) {
@@ -183,11 +184,14 @@ function App() {
     if (storedUser && storedToken) {
       dispatch(setUser(JSON.parse(storedUser)));
       dispatch(setAuthenticated(true));
+      // Roles, verification and the store can change server-side: refresh them.
+      dispatch(fetchCurrentUser());
     }
   }, [dispatch]);
 
   return (
     <>
+      <GoogleAuthRedirectHandler />
       <Routes>
         {/* layout for landing page without siging in */}
         <Route path="/" element={<Home />} />
@@ -200,7 +204,6 @@ function App() {
           <Route path="/store" element={<Store />} />
         </Route>
 
-        <Route path="/auth/google/callback" element={<GoogleCallback />} />
 
         {/* Private layout without brands nav */}
         <Route element={<PrivateLayout />}>
@@ -232,6 +235,15 @@ function App() {
           <Route path="/saved-items" element={<SavedItems />} />
           <Route path="/products" element={<Product />} />
           <Route path="/product/:id" element={<ProductDetails />} />
+          {/* Bachs HQ's hosted checkout returns the buyer here */}
+          <Route
+            path="/orders/:id"
+            element={
+              <PrivateRoute>
+                <OrderPayment />
+              </PrivateRoute>
+            }
+          />
           <Route
             path="/checkout"
             element={
@@ -400,8 +412,6 @@ function App() {
           }
         />
 
-        <Route path="/help" element={<HelpCenter />} />
-        <Route path="/help" element={<HelpCenter />} />
 
         {/* Admin-Only Routes - Restricted from SubDistributors */}
         <Route

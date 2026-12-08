@@ -1,72 +1,36 @@
-// // src/services/wishlists/types.ts
-
-// // Product in wishlist
-// export interface WishlistProduct {
-//   _id: string;
-//   name: string;
-//   images: string[];
-//   salesPrice: number;
-//   stockStatus: string;
-// }
-
-// // Wishlist structure
-// export interface Wishlist {
-//   _id: string;
-//   user: string;
-//   products: WishlistProduct[];
-// }
-
-// // State for the wishlist slice
-// export interface WishlistState {
-//   wishlist: Wishlist | null;
-//   loading: boolean;
-//   error: string | null;
-// }
-
-// // Types for adding/removing products
-// export interface ProductWishlistAction {
-//   productId: string;
-// }
-
 // src/services/wishlist/types.ts
+// Wishlist products are product cards (see normalizeProduct), prices in naira.
 
 export interface WishlistProduct {
   _id: string;
-  id?: string;
   name: string;
-  image?: string;
-  images?: string[];
+  partNumber?: string;
+  image: string;
+  images: string[];
   salesPrice: number;
   displayPrice: number;
   regularPrice?: number;
+  discount?: number;
+  discountPrice?: number;
   rating?: number;
   numReviews?: number;
+  averageRating?: number;
+  numOfReviews?: number;
   stockStatus?: string;
+  brand?: { _id: string; name: string };
+  category?: { _id: string; name: string };
   brandName?: string;
   categoryName?: string;
-  discount?: number;
-  description?: string;
+  minOrderQuantity?: number;
+  [key: string]: any;
 }
 
 export interface Wishlist {
-  _id: string;
-  user: string;
   products: WishlistProduct[];
-  createdAt?: string;
-  updatedAt?: string;
 }
 
 export interface WishlistState {
   wishlist: Wishlist | null;
   loading: boolean;
   error: string | null;
-}
-
-export interface WishlistResponse {
-  wishlist: Wishlist;
-  message?: string;
-}
-
-export interface AddProductPayload {
-  productId: string;
 }

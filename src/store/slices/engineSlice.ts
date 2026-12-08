@@ -69,8 +69,8 @@ export const fetchEngineCount = createAsyncThunk<
   "engines/fetchEngineCount",
   async (_, { rejectWithValue }) => {
     try {
-      const response = await axiosInstance.get<number>("/engines/count");
-      return response.data;
+      const response = await axiosInstance.get<{ count: number }>("/engines/count");
+      return response.data.count;
     } catch (error: any) {
       if (error.response) {
         return rejectWithValue(error.response.data.message || "Failed to fetch engine count");

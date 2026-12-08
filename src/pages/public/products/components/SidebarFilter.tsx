@@ -7,7 +7,7 @@ import { fetchVehicleTypes } from "../../../../store/slices/vehicleSlice";
 // Import the new slices
 import { fetchMakers } from "../../../../store/slices/makerSlice";
 import { fetchModels } from "../../../../store/slices/modelSlice";
-import { fetchYears } from "../../../../store/slices/yearSlice";
+import { fetchDepartments } from "../../../../store/slices/departmentSlice";
 import { fetchEngines } from "../../../../store/slices/engineSlice";
 import { useDispatch, useSelector } from "react-redux";
 
@@ -189,10 +189,24 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
   } = useSelector((state: RootState) => state.model);
 
   const {
-    years,
-    loading: yearsLoading,
-    error: yearsError,
-  } = useSelector((state: RootState) => state.year);
+    departments,
+    loading: departmentsLoading,
+    error: departmentsError,
+  } = useSelector((state: RootState) => state.departments);
+
+  // Fitments cover year ranges: offer the range the catalogue has, else
+  // the last 40 years.
+  const yearRange = useSelector(
+    (state: RootState) => state.products.availableFilters?.years
+  );
+  const years = React.useMemo(() => {
+    const now = new Date().getFullYear() + 1;
+    const max = yearRange?.max || now;
+    const min = yearRange?.min || now - 40;
+    const list: Array<{ _id: string; name: string }> = [];
+    for (let y = max; y >= min; y--) list.push({ _id: String(y), name: String(y) });
+    return list;
+  }, [yearRange?.min, yearRange?.max]);
 
   const {
     engines,
@@ -207,7 +221,7 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
     dispatch(fetchVehicleTypes());
     dispatch(fetchMakers());
     dispatch(fetchModels());
-    dispatch(fetchYears());
+    dispatch(fetchDepartments());
     dispatch(fetchEngines());
   }, [dispatch]);
 
@@ -279,13 +293,6 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
     });
   };
 
-  // Handler for search button click
-  const handleSearch = () => {
-    // You can add additional search logic here if needed
-    console.log("Search clicked with filters:", filters);
-    // Optionally trigger a parent component search function
-  };
-
   // Handler for clearing all dropdown filters
   const clearDropdownFilters = () => {
     onFilterChange({
@@ -354,8 +361,8 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
             label="Year"
             value={filters.year}
             options={years}
-            loading={yearsLoading}
-            error={yearsError}
+            loading={false}
+            error={null}
             onChange={(value) => handleDropdownChange("year", value)}
           />
 
@@ -378,14 +385,6 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
               Clear Dropdown Filters
             </button>
           )}
-
-          {/* Search button */}
-          <button 
-            onClick={handleSearch}
-            className="w-full bg-primary text-white font-semibold py-3 px-4 rounded-md focus:outline-none hover:bg-blue-800"
-          >
-            Search
-          </button>
         </div>
       </div>
 
@@ -456,19 +455,24 @@ const SidebarFilter: React.FC<SidebarFilterProps> = ({
           isExpanded={expandedSections.department}
           toggleSection={() => toggleSection("department")}
         >
-          {[
-            { name: "Accessories", count: 11 },
-            { name: "Brakes", count: 11 },
-            { name: "Car Lights", count: 11 },
-            { name: "Custom Wheels", count: 2 },
-          ].map((dept) => (
-            <CheckboxItem
-              key={dept.name}
-              name={dept.name}
-              checked={filters.departments.includes(dept.name)}
-              onChange={(checked) => handleDepartmentChange(dept.name, checked)}
-            />
-          ))}
+          {departmentsLoading ? (
+            <div className="py-4 text-center text-gray-500">
+              Loading departments...
+            </div>
+          ) : departmentsError ? (
+            <div className="py-4 text-center text-red-500">
+              Error loading departments
+            </div>
+          ) : (
+            departments?.map((dept) => (
+              <CheckboxItem
+                key={dept._id}
+                name={dept.name}
+                checked={filters.departments.includes(dept._id)}
+                onChange={(checked) => handleDepartmentChange(dept._id, checked)}
+              />
+            ))
+          )}
         </FilterSection>
 
         {/* Vehicle Type filter */}

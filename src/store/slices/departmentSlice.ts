@@ -32,14 +32,14 @@ export const fetchDepartments = createAsyncThunk(
 
 // Async thunk to fetch a single department by ID
 export const fetchDepartmentById = createAsyncThunk<
-  { department: Department },
+  Department,
   string,
   { rejectValue: string }
 >(
     "departments/fetchDepartmentById",
     async (id, { rejectWithValue }) => {
         try {
-            const response = await axiosInstance.get<{ department: Department }>(`/departments/${id}`);
+            const response = await axiosInstance.get<Department>(`/departments/${id}`);
             return response.data;
         } catch (error: any) {
             if (error.response) {
@@ -144,7 +144,7 @@ const departmentSlice = createSlice({
         });
         builder.addCase(fetchDepartmentById.fulfilled, (state, action) => {
             state.loading = false;
-            state.department = action.payload.department;
+            state.department = action.payload;
         });
         builder.addCase(fetchDepartmentById.rejected, (state, action) => {
             state.loading = false;

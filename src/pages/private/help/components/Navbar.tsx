@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { getUserDisplayName } from "../../../../utils/roleUtils";
 import { Link } from "react-router-dom";
 import { useAppSelector } from "../../../../store/hooks";
 
@@ -120,7 +121,7 @@ const Navbar: React.FC<NavProps> = ({ isMenuOpen, setIsMenuOpen }) => {
               <div className="flex gap-1 items-center">
                 <div className="w-[40px] h-[40px] bg-[#E3E6EA] rounded-[200px] flex items-center justify-center">
                   <p className="text-base font-semibold text-customBrown">
-                    {getInitial(isAuthenticated && user?.firstName)}
+                    {getInitial(isAuthenticated ? getUserDisplayName(user) : undefined)}
                   </p>
                 </div>
                 <img src="arrow-down.svg" alt="" className="w-4" />

@@ -1,5 +1,5 @@
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-import axiosInstance from "../../services/api/axios";
+import axiosInstance, { getApiErrorMessage } from "../../services/api/axios";
 
 // Types
 export interface Address {
@@ -9,7 +9,7 @@ export interface Address {
   phone: string;
   email: string;
   street: string;
-  direction?: string;
+  directions?: string;
   city: string;
   state: string;
   isDefault: boolean;
@@ -31,79 +31,98 @@ const initialState: AddressState = {
   error: null,
 };
 
+// The fields the API accepts; anything else in a body is refused.
+const ADDRESS_FIELDS = [
+  "firstName",
+  "lastName",
+  "phone",
+  "email",
+  "street",
+  "directions",
+  "city",
+  "state",
+  "isDefault",
+] as const;
+
+const pickAddressFields = (data: Partial<Address>) => {
+  const body: Record<string, any> = {};
+  for (const key of ADDRESS_FIELDS) {
+    const value = (data as any)[key];
+    if (value === undefined) continue;
+    body[key] = typeof value === "string" ? value.trim() : value;
+  }
+  if (body.directions === "") delete body.directions;
+  return body;
+};
+
 // Async thunks
-export const fetchAllAddresses = createAsyncThunk(
+export const fetchAllAddresses = createAsyncThunk<Address[], void, { rejectValue: string }>(
   "address/fetchAll",
   async (_, { rejectWithValue }) => {
     try {
       const response = await axiosInstance.get<Address[]>("/address");
       return response.data;
     } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to fetch addresses"
-      );
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch addresses"));
     }
   }
 );
 
-export const fetchAddressById = createAsyncThunk(
+export const fetchAddressById = createAsyncThunk<Address, string, { rejectValue: string }>(
   "address/fetchById",
-  async (id: string, { rejectWithValue }) => {
+  async (id, { rejectWithValue }) => {
     try {
       const response = await axiosInstance.get<Address>(`/address/${id}`);
       return response.data;
     } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to fetch address"
-      );
+      return rejectWithValue(getApiErrorMessage(error, "Failed to fetch address"));
     }
   }
 );
 
-export const createAddress = createAsyncThunk(
-  "address/create",
-  async (addressData: Omit<Address, "_id">, { rejectWithValue }) => {
-    try {
-      const response = await axiosInstance.post<Address>("/address", addressData);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to create address"
-      );
-    }
+/** The first address is the default; isDefault: true moves the default to it. */
+export const createAddress = createAsyncThunk<
+  Address,
+  Omit<Address, "_id">,
+  { rejectValue: string }
+>("address/create", async (addressData, { rejectWithValue, dispatch }) => {
+  try {
+    const response = await axiosInstance.post<Address>("/address", pickAddressFields(addressData));
+    // The default may have moved from another address: reload the list.
+    dispatch(fetchAllAddresses());
+    return response.data;
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to create address"));
   }
-);
+});
 
-export const updateAddress = createAsyncThunk(
-  "address/update",
-  async (
-    { id, addressData }: { id: string; addressData: Partial<Address> },
-    { rejectWithValue }
-  ) => {
-    try {
-      const response = await axiosInstance.put<Address>(
-        `/address/${id}`,
-        addressData
-      );
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to update address"
-      );
-    }
+export const updateAddress = createAsyncThunk<
+  Address,
+  { id: string; addressData: Partial<Address> },
+  { rejectValue: string }
+>("address/update", async ({ id, addressData }, { rejectWithValue, dispatch }) => {
+  try {
+    const response = await axiosInstance.patch<Address>(
+      `/address/${id}`,
+      pickAddressFields(addressData)
+    );
+    dispatch(fetchAllAddresses());
+    return response.data;
+  } catch (error: any) {
+    return rejectWithValue(getApiErrorMessage(error, "Failed to update address"));
   }
-);
+});
 
-export const deleteAddress = createAsyncThunk(
+/** Deleting the default passes it to the newest remaining address. */
+export const deleteAddress = createAsyncThunk<string, string, { rejectValue: string }>(
   "address/delete",
-  async (id: string, { rejectWithValue }) => {
+  async (id, { rejectWithValue, dispatch }) => {
     try {
       await axiosInstance.delete(`/address/${id}`);
+      dispatch(fetchAllAddresses());
       return id;
     } catch (error: any) {
-      return rejectWithValue(
-        error.response?.data?.message || "Failed to delete address"
-      );
+      return rejectWithValue(getApiErrorMessage(error, "Failed to delete address"));
     }
   }
 );
@@ -136,10 +155,11 @@ const addressSlice = createSlice({
         state.loading = false;
         state.addresses = action.payload;
         // Auto-select default address if available
-        const defaultAddress = action.payload.find((addr) => addr.isDefault);
-        if (defaultAddress && !state.selectedAddress) {
-          state.selectedAddress = defaultAddress;
-        }
+        const selected = state.selectedAddress
+          ? action.payload.find((addr) => addr._id === state.selectedAddress!._id)
+          : undefined;
+        state.selectedAddress =
+          selected || action.payload.find((addr) => addr.isDefault) || action.payload[0] || null;
       })
       .addCase(fetchAllAddresses.rejected, (state, action) => {
         state.loading = false;

@@ -30,7 +30,7 @@ export const fetchVehicleTypes = createAsyncThunk(
 );
 
 export const fetchVehicleTypeById = createAsyncThunk<
-  { vehicleType: VehicleType },
+  VehicleType,
   string,
   { rejectValue: string }
 >(
@@ -139,7 +139,7 @@ const vehicleTypeSlice = createSlice({
         });
         builder.addCase(fetchVehicleTypeById.fulfilled, (state, action) => {
             state.loading = false;
-            state.vehicleType = action.payload.vehicleType;
+            state.vehicleType = action.payload;
         });
         builder.addCase(fetchVehicleTypeById.rejected, (state, action) => {
             state.loading = false;

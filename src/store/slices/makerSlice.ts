@@ -69,8 +69,8 @@ export const fetchMakerCount = createAsyncThunk<
   "makers/fetchMakerCount",
   async (_, { rejectWithValue }) => {
     try {
-      const response = await axiosInstance.get<number>("/makers/count");
-      return response.data;
+      const response = await axiosInstance.get<{ count: number }>("/makers/count");
+      return response.data.count;
     } catch (error: any) {
       if (error.response) {
         return rejectWithValue(error.response.data.message || "Failed to fetch maker count");

@@ -21,51 +21,12 @@ const ShoppingCart = () => {
   const [initialLoad, setInitialLoad] = useState(true);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [couponCode, setCouponCode] = useState("");
-  const [appliedCoupon, setAppliedCoupon] = useState<{
-    code: string;
-    discount: number;
-  } | null>(null);
-  const [couponError, setCouponError] = useState("");
-
   useEffect(() => {
     if (error) {
       toast(error, "error");
       dispatch(clearCartError());
     }
   }, [error, toast, dispatch]);
-
-  const handleApplyCoupon = () => {
-    const code = couponCode.trim().toUpperCase();
-
-    if (!code) {
-      setCouponError("Please enter a coupon code");
-      return;
-    }
-
-    // Mock coupon codes (replace with actual API call)
-    const validCoupons: Record<string, number> = {
-      SAVE10: 0.1,
-      SAVE20: 0.2,
-      WELCOME: 0.15,
-    };
-
-    if (validCoupons[code]) {
-      setAppliedCoupon({ code, discount: validCoupons[code] });
-      setCouponError("");
-      toast(`Coupon "${code}" applied! ${validCoupons[code] * 100}% discount`, "success");
-    } else {
-      setCouponError("Invalid coupon code");
-      setAppliedCoupon(null);
-      toast("Invalid coupon code. Please try again.", "error");
-    }
-  };
-
-  const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
-    setCouponCode("");
-    setCouponError("");
-  };
 
   // Check if user is authenticated
   const isAuthenticated = () => {
@@ -79,23 +40,7 @@ const ShoppingCart = () => {
   }, []);
 
   useEffect(() => {
-    // For guest users, try to load from session storage first
-    if (!isAuthenticated()) {
-      const guestCart = sessionStorage.getItem("guest_cart");
-      if (guestCart) {
-        try {
-          const parsedCart = JSON.parse(guestCart);
-          // Dispatch an action to set the cart directly
-          dispatch({ type: "cart/setCart", payload: parsedCart });
-          setInitialLoad(false);
-          return;
-        } catch (error) {
-          console.error("Error parsing guest cart:", error);
-        }
-      }
-    }
-
-    // For authenticated users or if no guest cart exists, fetch normally
+    // The server keeps the cart for guests (session cookie) and users alike.
     dispatch(fetchUserCart())
       .unwrap()
       .then(() => {
@@ -135,53 +80,10 @@ const ShoppingCart = () => {
     );
   }, [cart?.products]);
 
-  // Calculate totals safely
-  const calculateTotals = React.useMemo(() => {
-    if (!hasProducts || !cart?.products) {
-      return {
-        subtotal: 0,
-        discount: 0,
-        couponDiscount: 0,
-        deliveryFee: 2000,
-        totalAmount: 2000,
-        totalItems: 0,
-      };
-    }
-
-    const subtotal = cart.products.reduce(
-      (total: number, item: CartItem) =>
-        total + item.product.salesPrice * item.quantity,
-      0,
-    );
-    const discount = subtotal * 0.2;
-    const couponDiscount = appliedCoupon
-      ? subtotal * appliedCoupon.discount
-      : 0;
-    const deliveryFee = 2000;
-    const totalAmount = subtotal - discount - couponDiscount + deliveryFee;
-    const totalItems = cart.products.reduce(
-      (total: number, item: CartItem) => total + item.quantity,
-      0,
-    );
-
-    return {
-      subtotal,
-      discount,
-      couponDiscount,
-      deliveryFee,
-      totalAmount,
-      totalItems,
-    };
-  }, [cart?.products, hasProducts, appliedCoupon]);
-
-  const {
-    subtotal,
-    discount,
-    couponDiscount,
-    deliveryFee,
-    totalAmount,
-    totalItems,
-  } = calculateTotals;
+  // The server prices the cart: line totals already use bulk tiers.
+  // Shipping and coupons are settled when the order is placed at checkout.
+  const subtotal = cart?.subtotal ?? 0;
+  const totalItems = cart?.itemCount ?? 0;
 
   // Remove item from cart
   const handleRemoveItem = async (productId: string) => {
@@ -333,7 +235,7 @@ const ShoppingCart = () => {
                     {/* Product Image */}
                     <div className="flex-shrink-0">
                       <img
-                        src={item.product.images[0] || "/tyres.svg"}
+                        src={item.product.image || "/tyres.svg"}
                         alt={item.product.name}
                         className="w-20 h-20 lg:w-24 lg:h-24 object-cover rounded-lg"
                       />
@@ -347,16 +249,13 @@ const ShoppingCart = () => {
                           {item.product.name}
                         </h3>
                         <p className="text-base lg:text-lg font-semibold text-customBrown whitespace-nowrap ml-2">
-                          ₦
-                          {(
-                            item.product.salesPrice * item.quantity
-                          ).toLocaleString()}
+                          ₦{item.totalPrice.toLocaleString()}
                         </p>
                       </div>
 
                       {/* Unit Price */}
                       <p className="text-sm text-customGray3 mb-2">
-                        ₦{item.product.salesPrice.toLocaleString()} each
+                        ₦{item.unitPrice.toLocaleString()} each
                       </p>
 
                       {/* Stock Status */}
@@ -455,67 +354,6 @@ const ShoppingCart = () => {
 
           {/* Order Summary Section */}
           <div className="lg:w-1/3 bg-white p-6 lg:rounded-xl lg:border lg:border-[#D9D9D9] lg:shadow-sm lg:sticky lg:top-6 h-fit">
-            {/* Delivery Instructions */}
-            <div className="mb-6">
-              <label
-                htmlFor="instruction"
-                className="block text-sm font-semibold text-customBrown mb-3"
-              >
-                Delivery Instructions
-              </label>
-              <textarea
-                id="instruction"
-                className="w-full border border-gray-300 p-3 h-24 rounded-lg resize-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors"
-                placeholder="e.g. Please ensure the part is compatible with a 2016 Toyota Corolla, model LE"
-              />
-            </div>
-
-            {/* Coupon Code */}
-            <div className="mb-6 pb-6 border-b">
-              <div className="relative">
-                <img
-                  src="/address-marker-outline.svg"
-                  alt="Coupon"
-                  className="w-4 absolute left-3 top-1/2 transform -translate-y-1/2"
-                />
-                <input
-                  type="text"
-                  value={couponCode}
-                  onChange={(e) => {
-                    setCouponCode(e.target.value.toUpperCase());
-                    setCouponError("");
-                  }}
-                  placeholder="Enter coupon code"
-                  className={`w-full border ${couponError ? "border-red-400" : "border-gray-300"} h-12 pl-10 pr-24 rounded-lg bg-[#FFF8EE] focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors`}
-                  disabled={!!appliedCoupon}
-                />
-                {!appliedCoupon ? (
-                  <button
-                    onClick={handleApplyCoupon}
-                    className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs text-customGold font-medium hover:text-amber-600 transition-colors px-3 py-1"
-                  >
-                    APPLY COUPON
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleRemoveCoupon}
-                    className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs text-red-600 font-medium hover:text-red-700 transition-colors px-3 py-1"
-                  >
-                    REMOVE
-                  </button>
-                )}
-              </div>
-              {couponError && (
-                <p className="text-xs text-red-500 mt-1">{couponError}</p>
-              )}
-              {appliedCoupon && (
-                <p className="text-xs text-green-600 mt-1">
-                  ✓ Coupon "{appliedCoupon.code}" applied (
-                  {appliedCoupon.discount * 100}% off)
-                </p>
-              )}
-            </div>
-
             {/* Order Summary */}
             <div className="space-y-4">
               <div className="flex justify-between items-center pb-3 border-b">
@@ -536,30 +374,9 @@ const ShoppingCart = () => {
                 </div>
 
                 <div className="flex justify-between">
-                  <span className="text-customGray3">Discount:</span>
-                  <span className="text-customBrown font-medium">
-                    -₦{discount.toLocaleString()}
-                  </span>
-                </div>
-
-                {couponDiscount > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-customGray3">Coupon Discount:</span>
-                    <span className="text-green-600 font-medium">
-                      -₦{couponDiscount.toLocaleString()}
-                    </span>
-                  </div>
-                )}
-
-                <div className="flex justify-between">
-                  <span className="text-customGray3 flex items-center gap-2">
-                    Delivery
-                    <span className="text-[10px] text-primary font-medium bg-[#BFCCD8] px-2 py-1 rounded-full">
-                      standard
-                    </span>
-                  </span>
-                  <span className="text-customBrown font-medium">
-                    ₦{deliveryFee.toLocaleString()}
+                  <span className="text-customGray3">Delivery:</span>
+                  <span className="text-customGray3 text-sm">
+                    Calculated at checkout
                   </span>
                 </div>
               </div>
@@ -567,10 +384,10 @@ const ShoppingCart = () => {
               {/* Total */}
               <div className="flex justify-between items-center pt-4 border-t border-gray-200">
                 <span className="text-lg font-semibold text-customBrown">
-                  Total
+                  Subtotal
                 </span>
                 <span className="text-lg font-bold text-customBrown">
-                  ₦{totalAmount.toLocaleString()}
+                  ₦{subtotal.toLocaleString()}
                 </span>
               </div>
             </div>

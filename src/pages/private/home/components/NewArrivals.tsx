@@ -49,7 +49,7 @@ const NewArrivals = () => {
   // Extract unique display names from featured products
   const uniqueCategories = Array.from(
     new Set(newArrivals.map((product) => product.categoryName)),
-  ).filter(Boolean); // remove null/undefined if any
+  ).filter((name): name is string => Boolean(name));
 
   // filter featured products by active categoryName
   const filteredProducts = activeCategory
@@ -186,7 +186,7 @@ const NewArrivals = () => {
                       productId={product._id}
                       image={product.image}
                       title={product.name}
-                      category={product.categoryName}
+                      category={product.categoryName || ""}
                       rating={product.rating}
                       displayPrice={product.displayPrice}
                       regularPrice={product.regularPrice}

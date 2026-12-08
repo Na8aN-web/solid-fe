@@ -2,20 +2,31 @@ import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import Logo from "../assets/logo.svg";
 import { useToast } from "./Toast";
+import axiosInstance, { getApiErrorMessage } from "../services/api/axios";
 
 const Footer = () => {
   const [email, setEmail] = useState("");
   const { toast } = useToast();
 
-  const handleSubscribe = () => {
-    if (!email.trim()) {
+  const [subscribing, setSubscribing] = useState(false);
+
+  // POST /newsletter/subscribe answers the same whether or not the email was already on the list.
+  const handleSubscribe = async () => {
+    const value = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) {
       toast("Please enter a valid email address.", "warning");
       return;
     }
-
-    // TODO: Hook this to your backend API
-    toast(`Subscribed successfully!`, "success");
-    setEmail("");
+    setSubscribing(true);
+    try {
+      await axiosInstance.post("/newsletter/subscribe", { email: value });
+      toast("You're subscribed to our newsletter.", "success");
+      setEmail("");
+    } catch (error) {
+      toast(getApiErrorMessage(error, "Couldn't subscribe you. Please try again."), "error");
+    } finally {
+      setSubscribing(false);
+    }
   };
 
   return (
@@ -73,9 +84,10 @@ const Footer = () => {
                 </div>
                 <button
                   onClick={handleSubscribe}
-                  className="bg-primary text-white text-sm font-normal rounded-lg h-12 px-6 m-auto"
+                  disabled={subscribing}
+                  className="bg-primary text-white text-sm font-normal rounded-lg h-12 px-6 m-auto disabled:opacity-50"
                 >
-                  Subscribe
+                  {subscribing ? "Subscribing..." : "Subscribe"}
                 </button>
               </div>
             </div>
@@ -233,13 +245,19 @@ const Footer = () => {
             <h3 className="text-white font-semibold text-base pb-1">Gallery</h3>
             <span className="bg-[#8AA1B9] rounded block w-12 h-[4px]"></span>
           </div>
+          {/* Photos of parts we stock: each opens the product listing. */}
           <div className="grid grid-cols-3 gap-6">
-            <img src="/frame-1.svg" alt="frame.svg" className="w-10" />
-            <img src="/frame-2.svg" alt="frame.svg" className="w-10" />
-            <img src="/frame-3.svg" alt="frame.svg" className="w-10" />
-            <img src="/frame-4.svg" alt="frame.svg" className="w-10" />
-            <img src="/frame-5.svg" alt="frame.svg" className="w-10" />
-            <img src="/frame-6.svg" alt="frame.svg" className="w-10" />
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <Link
+                key={n}
+                to="/products"
+                title="Browse spare parts"
+                aria-label="Browse spare parts"
+                className="block w-10 rounded transition hover:scale-110 hover:ring-2 hover:ring-[#FFC300]"
+              >
+                <img src={`/frame-${n}.svg`} alt="" className="w-10" />
+              </Link>
+            ))}
           </div>
         </div>
       </section>

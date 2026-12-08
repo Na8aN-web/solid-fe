@@ -15,7 +15,7 @@ const BusinessCard: React.FC<BusinessCardProps> = ({ fileUploaded = false }) => 
     switch (userKYC.status) {
       case 'Approved': return 'border-green-500 bg-green-50';
       case 'Rejected': return 'border-red-500 bg-red-50';
-      case 'Flagged': return 'border-yellow-500 bg-yellow-50';
+      case 'Resubmit': return 'border-yellow-500 bg-yellow-50';
       default: return 'border-gray-300';
     }
   };

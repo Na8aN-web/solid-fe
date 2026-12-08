@@ -13,10 +13,13 @@ import {
   updateProduct,
   fetchProductById,
   fetchAllDepartments,
-  // fetchAllProducts
+  ProductFormValues,
 } from "../../../../store/slices/adminDashboardSlice";
 import { useAppDispatch, useAppSelector } from "../../../../store/hooks";
-import { fetchProducts } from "../../../../store/slices/productSlice";
+import { fetchMakers } from "../../../../store/slices/makerSlice";
+import { fetchModels } from "../../../../store/slices/modelSlice";
+import { fetchEngines } from "../../../../store/slices/engineSlice";
+import { isFullAdmin } from "../../../../utils/roleUtils";
 
 // ---- Types ----
 interface ProductFormData {
@@ -24,7 +27,6 @@ interface ProductFormData {
   name: string;
   briefDescription?: string;
   fullDescription?: string;
-  description?: string;
 
   // Images (Files)
   imageFiles: (File | null)[]; // 4 fixed slots
@@ -42,12 +44,11 @@ interface ProductFormData {
   // Physical properties)
   weight?: string;
   length?: string;
-  breadth?: string;
   width?: string;
+  height?: string;
   material?: string;
 
-  // Inventory
-  stockStatus?: "In Stock" | "Out of Stock"; // "In Stock"
+  // Inventory (the API derives stock status from the quantity)
   stock?: number | string;
   units?: string;
   sku?: string;
@@ -57,7 +58,6 @@ interface ProductFormData {
   regularPrice: number | string;
   displayPrice: number | string; // -> salesPrice
   discount?: number | string;
-  discountPrice?: number | string;
 
   // Wholesale / bulk
   minOrderQuantity?: number | string;
@@ -67,10 +67,27 @@ interface ProductFormData {
   isFeatured?: boolean;
   isNewArrival?: boolean;
   isDealOfTheDay?: boolean;
-
-  // Store name
-  storeName: string;
 }
+
+/** A vehicle the part fits: maker and model required, engine optional. */
+interface FitmentRow {
+  id: string;
+  maker: string;
+  model: string;
+  engine: string;
+  yearFrom: string;
+  yearTo: string;
+}
+
+const MAX_IMAGES = 5;
+const emptyFitment = (): FitmentRow => ({
+  id: crypto.randomUUID(),
+  maker: "",
+  model: "",
+  engine: "",
+  yearFrom: "",
+  yearTo: "",
+});
 
 interface TieredPrice {
   id: string;
@@ -137,9 +154,11 @@ const AddProduct: React.FC = () => {
     (state) => state.adminDashboard
   );
 
-  // auth (for createdBy)
-  const authState: any = useAppSelector((s: any) => s.auth ?? {});
-  const createdById: string = authState?.user?._id ?? authState?._id ?? "";
+  const isAdmin = isFullAdmin(useAppSelector((s) => s.auth.user));
+  const { makers } = useAppSelector((s) => s.maker);
+  const { models } = useAppSelector((s) => s.model);
+  const { engines } = useAppSelector((s) => s.engine);
+  const [fitments, setFitments] = useState<FitmentRow[]>([]);
 
   // load lists if empty
   useEffect(() => {
@@ -147,6 +166,9 @@ const AddProduct: React.FC = () => {
     if (!brands.length) dispatch(fetchAllBrands());
     if (!vehicles.length) dispatch(fetchAllVehiclesType());
     if (!departments.length) dispatch(fetchAllDepartments());
+    dispatch(fetchMakers());
+    dispatch(fetchModels());
+    dispatch(fetchEngines());
   }, [
     dispatch,
     categories.length,
@@ -160,7 +182,6 @@ const AddProduct: React.FC = () => {
     name: "",
     briefDescription: "",
     fullDescription: "",
-    description: "",
 
     imageFiles: [null, null, null, null],
 
@@ -173,11 +194,10 @@ const AddProduct: React.FC = () => {
 
     weight: "",
     length: "",
-    breadth: "",
     width: "",
+    height: "",
     material: "",
 
-    stockStatus: "In Stock",
     stock: "",
     units: "",
     sku: "",
@@ -186,7 +206,6 @@ const AddProduct: React.FC = () => {
     regularPrice: "",
     displayPrice: "",
     discount: "",
-    discountPrice: "",
 
     minOrderQuantity: "",
     tieredPricingType: "Fixed",
@@ -194,9 +213,6 @@ const AddProduct: React.FC = () => {
     isFeatured: false,
     isNewArrival: false,
     isDealOfTheDay: false,
-
-    // store as plain text name
-    storeName: "",
   });
 
   useEffect(() => {
@@ -204,15 +220,13 @@ const AddProduct: React.FC = () => {
       const loadProduct = async () => {
         setIsLoadingProduct(true);
         try {
-          const result = await dispatch(fetchProductById(productId)).unwrap();
-          const product = (result && (result.product || result.data)) || result;
-          if (!product || !product._id) throw new Error("Product not found");
+          // Prices come back in naira (normalizeProduct).
+          const product = await dispatch(fetchProductById(productId)).unwrap();
           // Populate form with existing product data
           setFormData({
             name: product.name || "",
             briefDescription: product.briefDescription || "",
             fullDescription: product.fullDescription || "",
-            description: product.description || "",
             imageFiles: [null, null, null, null],
             existingImages: product.images || [],
             selectedCategoryId: getId(product.category) || "",
@@ -222,10 +236,9 @@ const AddProduct: React.FC = () => {
             partNumber: product.partNumber || "",
             weight: product.weight?.toString() || "",
             length: product.packageSize?.length?.toString() || "",
-            breadth: product.packageSize?.breadth?.toString() || "",
             width: product.packageSize?.width?.toString() || "",
+            height: product.packageSize?.height?.toString() || "",
             material: product.material || "",
-            stockStatus: product.stockStatus || "In Stock",
             stock: product.quantityInStock?.toString() || "",
             units: product.units || "",
             sku: product.sku || "",
@@ -233,17 +246,23 @@ const AddProduct: React.FC = () => {
             regularPrice: product.regularPrice?.toString() || "",
             displayPrice: product.salesPrice?.toString() || "",
             discount: product.discount?.toString() || "",
-            discountPrice: product.discountPrice?.toString() || "",
             minOrderQuantity: product.minOrderQuantity?.toString() || "",
             tieredPricingType: product.tieredPricingType || "Fixed",
             isFeatured: product.isFeatured || false,
             isNewArrival: product.isNewArrival || false,
             isDealOfTheDay: product.isDealOfTheDay || false,
-            storeName:
-              typeof product.store === "string"
-                ? product.store
-                : product.store?.name || "",
           });
+
+          setFitments(
+            (product.fitments || []).map((f) => ({
+              id: crypto.randomUUID(),
+              maker: getId(f.maker),
+              model: getId(f.model),
+              engine: getId(f.engine),
+              yearFrom: f.yearFrom?.toString() || "",
+              yearTo: f.yearTo?.toString() || "",
+            }))
+          );
 
           // Populate tiered pricing if exists
           if (product.tieredPricing && product.tieredPricing.length > 0) {
@@ -345,25 +364,46 @@ const AddProduct: React.FC = () => {
       return { ...prev, imageFiles: next };
     });
 
-  // validation
+  const updateFitment = (id: string, key: keyof FitmentRow, value: string) =>
+    setFitments((rows) => rows.map((r) => (r.id === id ? { ...r, [key]: value } : r)));
+
+  // validation: the fields POST /products requires, and what PATCH accepts
   const validateForm = (): boolean => {
     const next: Record<string, string> = {};
-    if (!formData.name.trim()) next.name = "Product name is required";
+    const text = (v?: string) => (v || "").trim();
+    if (text(formData.name).length < 2) next.name = "Product name is required";
     if (!formData.selectedCategoryId) next.categoryId = "Select a category";
     if (!formData.selectedBrandId) next.brandId = "Select a brand";
-    // if (!formData.selectedDepartmentId) next.departmentId = "Select a department";
+    if (text(formData.briefDescription).length < 2)
+      next.briefDescription = "Add a brief description";
+    if (text(formData.fullDescription).length < 2)
+      next.fullDescription = "Add a full description";
+    if (num(formData.weight) == null) next.weight = "Enter the weight";
+    if (!text(formData.material)) next.material = "Enter the material";
+    if (!text(formData.units)) next.units = "Enter the units (e.g. piece, set)";
+    if (num(formData.stock) == null || Number(formData.stock) < 0)
+      next.stock = "Enter the quantity in stock";
     if (formData.regularPrice === "" || Number(formData.regularPrice) <= 0)
       next.regularPrice = "Enter regular price";
     if (formData.displayPrice === "" || Number(formData.displayPrice) <= 0)
-      next.displayPrice = "Enter display price";
+      next.displayPrice = "Enter the selling price";
+    const discount = num(formData.discount);
+    if (formData.discount !== "" && (discount == null || discount < 0 || discount > 100))
+      next.discount = "Discount is a percentage from 0 to 100";
 
-    // Check for images: either existing images or new files
-    const hasImages =
-      (formData.existingImages && formData.existingImages.length > 0) ||
-      formData.imageFiles.some((f) => f);
-    if (!hasImages) next.imageFiles = "At least one image is required";
+    const imageCount =
+      (formData.existingImages?.length ?? 0) + formData.imageFiles.filter(Boolean).length;
+    if (imageCount === 0) next.imageFiles = "At least one image is required";
+    if (imageCount > MAX_IMAGES) next.imageFiles = `At most ${MAX_IMAGES} images`;
 
-    if (!formData.storeName?.trim()) next.storeName = "Store name is required";
+    const badFitment = fitments.find((f) => {
+      if (!f.maker || !f.model) return true;
+      const from = Number(f.yearFrom);
+      const to = Number(f.yearTo);
+      return !(from >= 1950 && to >= from);
+    });
+    if (badFitment)
+      next.fitments = "Each vehicle needs a maker, a model and years (from 1950, from ≤ to).";
 
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -379,215 +419,75 @@ const AddProduct: React.FC = () => {
     }
     if (!validateForm()) return;
 
-    if (!createdById && !isEditMode) {
-      setErrors((e) => ({
-        ...e,
-        submit: "Missing createdBy (user id). Are you logged in?",
-      }));
-      return;
-    }
+    const optionalNumber = (v: unknown) => (v === "" || v == null ? undefined : num(v));
 
-    // Build JSON-ish parts
-    const regular = num(formData.regularPrice) ?? 0;
-    const sales = num(formData.displayPrice) ?? regular;
-    const discPct = num(formData.discount);
-    const discPx =
-      num(formData.discountPrice) ??
-      (discPct != null ? Math.round(regular * (1 - discPct / 100)) : undefined);
-
-    const packageSize = {
-      length: num(formData.length) ?? 0,
-      breadth: num(formData.breadth) ?? 0,
-      width: num(formData.width) ?? 0,
-    };
-
-    const tiered = tieredPrices
-      .map((t) => ({
-        quantity: num(t.quantity) ?? 0,
-        price: num(t.price) ?? 0,
-      }))
-      .filter((t) => t.quantity > 0 && t.price > 0);
-
-    // Check if we have new images to upload
-    const hasNewImages = formData.imageFiles.some((f) => f instanceof File);
-
-    // For EDIT mode without new images, use JSON payload
-    if (isEditMode && !hasNewImages) {
-      const jsonPayload = {
-        name: formData.name.trim(),
-        category: formData.selectedCategoryId,
-        brand: formData.selectedBrandId,
-        ...(formData.selectedVehicleTypeId && {
-          vehicleType: formData.selectedVehicleTypeId,
-        }),
-        ...(formData.selectedDepartmentId && {
-          department: formData.selectedDepartmentId,
-        }),
-        briefDescription: formData.briefDescription?.trim() || "",
-        fullDescription: formData.fullDescription?.trim() || "",
-        description:
-          formData.description?.trim() ||
-          formData.fullDescription?.trim() ||
-          formData.briefDescription?.trim() ||
-          formData.name,
-        quantityInStock: num(formData.stock) ?? 0,
-        stockStatus: formData.stockStatus || "In Stock",
-        ...(formData.partNumber && { partNumber: formData.partNumber }),
-        ...(formData.units && { units: formData.units }),
-        ...(formData.sku && { sku: formData.sku }),
-        minStock: num(formData.minStock) ?? 0,
-        store: formData.storeName.trim(),
-        ...(formData.weight && { weight: num(formData.weight) ?? 0 }),
-        ...(formData.material && { material: formData.material }),
-        packageSize, // ✅ Send as object (not stringified)
-        regularPrice: regular,
-        salesPrice: sales,
-        ...(discPct != null && { discount: discPct }),
-        ...(discPx != null && { discountPrice: discPx }),
-        minOrderQuantity: num(formData.minOrderQuantity) ?? 1,
-        tieredPricingType: formData.tieredPricingType || "Fixed",
-        ...(tiered.length > 0 && { tieredPricing: tiered }), // ✅ Send as array (not stringified)
-        averageRating: 0,
-        numOfReviews: 0,
+    // Naira here: the slice converts prices (and tiers) to kobo.
+    const values: ProductFormValues = {
+      name: formData.name.trim(),
+      briefDescription: formData.briefDescription?.trim(),
+      fullDescription: formData.fullDescription?.trim(),
+      partNumber: formData.partNumber?.trim() || undefined,
+      category: formData.selectedCategoryId || undefined,
+      brand: formData.selectedBrandId || undefined,
+      vehicleType: formData.selectedVehicleTypeId || undefined,
+      department: formData.selectedDepartmentId || undefined,
+      fitments: fitments.map((f) => ({
+        maker: f.maker,
+        model: f.model,
+        ...(f.engine ? { engine: f.engine } : {}),
+        yearFrom: Number(f.yearFrom),
+        yearTo: Number(f.yearTo),
+      })),
+      weight: num(formData.weight),
+      packageSize: {
+        length: optionalNumber(formData.length),
+        width: optionalNumber(formData.width),
+        height: optionalNumber(formData.height),
+      },
+      material: formData.material?.trim(),
+      quantityInStock: num(formData.stock),
+      units: formData.units?.trim(),
+      sku: formData.sku?.trim() || undefined,
+      minStock: optionalNumber(formData.minStock),
+      regularPrice: num(formData.regularPrice),
+      salesPrice: num(formData.displayPrice),
+      discount: optionalNumber(formData.discount),
+      minOrderQuantity: optionalNumber(formData.minOrderQuantity),
+      tieredPricingType: formData.tieredPricingType || "Fixed",
+      tieredPricing: tieredPrices
+        .map((t) => ({ quantity: num(t.quantity) ?? 0, price: num(t.price) ?? 0 }))
+        .filter((t) => t.quantity > 0 && t.price > 0),
+      // Only admins may set the home-page flags.
+      ...(isAdmin && {
         isFeatured: !!formData.isFeatured,
         isNewArrival: !!formData.isNewArrival,
         isDealOfTheDay: !!formData.isDealOfTheDay,
-        // Keep existing images if no new ones
-        ...(formData.existingImages &&
-          formData.existingImages.length > 0 && {
-            images: formData.existingImages,
-          }),
-      };
-
-      try {
-        await dispatch(
-          updateProduct({ id: productId!, data: jsonPayload as any })
-        ).unwrap();
-      
-        // Refresh products list before navigating
-        await dispatch(fetchProducts());  
-        navigate("/admin/products");
-        return;
-      } catch (error: any) {
-        const msg =
-          error?.message ||
-          error?.response?.data?.message ||
-          error?.response?.data?.error ||
-          "Failed to update product.";
-        setErrors((e) => ({ ...e, submit: msg }));
-        return;
-      }
-    }
-
-    // For CREATE or EDIT with new images, use FormData
-    const fd = new FormData();
-
-    // required & core fields
-    fd.append("name", formData.name.trim());
-    fd.append("category", formData.selectedCategoryId);
-    fd.append("brand", formData.selectedBrandId);
-    if (formData.selectedVehicleTypeId)
-      fd.append("vehicleType", formData.selectedVehicleTypeId);
-
-    if (formData.selectedDepartmentId)
-      fd.append("department", formData.selectedDepartmentId);
-
-    // descriptions
-    const briefDesc = formData.briefDescription?.trim() || "";
-    const fullDesc = formData.fullDescription?.trim() || "";
-    const description =
-      formData.description?.trim() || fullDesc || briefDesc || formData.name;
-    fd.append("briefDescription", briefDesc);
-    fd.append("fullDescription", fullDesc);
-    fd.append("description", description);
-
-    // inventory
-    fd.append("quantityInStock", String(num(formData.stock) ?? 0));
-    fd.append("stockStatus", formData.stockStatus || "In Stock");
-
-    // identifiers / misc
-    if (formData.partNumber) fd.append("partNumber", formData.partNumber);
-    if (formData.units) fd.append("units", formData.units);
-    if (formData.sku) fd.append("sku", formData.sku);
-    if (formData.minStock !== "" && formData.minStock != null)
-      fd.append("minStock", String(num(formData.minStock) ?? 0));
-
-    // store as STRING + createdBy
-    fd.append("store", formData.storeName.trim());
-    if (!isEditMode) fd.append("createdBy", createdById);
-
-    // physical props
-    if (formData.weight) fd.append("weight", String(num(formData.weight) ?? 0));
-    if (formData.material) fd.append("material", formData.material);
-
-    // nested package size using bracket notation
-    fd.append("packageSize[length]", String(packageSize.length));
-    fd.append("packageSize[breadth]", String(packageSize.breadth));
-    fd.append("packageSize[width]", String(packageSize.width));
-
-    // pricing
-    fd.append("regularPrice", String(regular));
-    fd.append("salesPrice", String(sales));
-    if (discPct != null) fd.append("discount", String(discPct));
-    if (discPx != null) fd.append("discountPrice", String(discPx));
-
-    if (formData.minOrderQuantity !== "" && formData.minOrderQuantity != null)
-      fd.append(
-        "minOrderQuantity",
-        String(num(formData.minOrderQuantity) ?? 1)
-      );
-    fd.append("tieredPricingType", formData.tieredPricingType || "Fixed");
-
-    // ✅ FIX: tiered pricing using bracket notation
-    tiered.forEach((tier, index) => {
-      fd.append(`tieredPricing[${index}][quantity]`, String(tier.quantity));
-      fd.append(`tieredPricing[${index}][price]`, String(tier.price));
-    });
-
-    fd.append("averageRating", "0");
-    fd.append("numOfReviews", "0");
-
-    // flags
-    fd.append("isFeatured", String(!!formData.isFeatured));
-    fd.append("isNewArrival", String(!!formData.isNewArrival));
-    fd.append("isDealOfTheDay", String(!!formData.isDealOfTheDay));
-
-    // images (duplicate selection allowed)
-    const IMAGES_KEY = "images";
-    formData.imageFiles.forEach((f, i) => {
-      if (f) fd.append(IMAGES_KEY, f, f.name || `image_${i}.jpg`);
-    });
-
-    // If editing and we have existing images, preserve them
-    if (
-      isEditMode &&
-      formData.existingImages &&
-      formData.existingImages.length > 0
-    ) {
-      formData.existingImages.forEach((url, i) => {
-        fd.append(`existingImages[${i}]`, url);
-      });
-    }
-
-    for (const [k, v] of (fd as any).entries()) {
-      console.log(`${k}:`, v instanceof File ? `File(${v.name})` : v);
-    }
+      }),
+    };
+    const images = formData.imageFiles.filter((f): f is File => f instanceof File);
 
     try {
       if (isEditMode) {
-        await dispatch(updateProduct({ id: productId!, data: fd })).unwrap();
+        await dispatch(
+          updateProduct({
+            id: productId!,
+            values,
+            images,
+            keepImages: formData.existingImages ?? [],
+          })
+        ).unwrap();
       } else {
-        await dispatch(addProduct(fd)).unwrap();
+        await dispatch(addProduct({ values, images })).unwrap();
       }
-      await dispatch(fetchProducts());
       navigate("/admin/products");
-    } catch (error: any) {
-      const msg =
-        error?.message ||
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        `Failed to ${isEditMode ? "update" : "add"} product.`;
-      setErrors((e) => ({ ...e, submit: msg }));
+    } catch (error) {
+      setErrors((e) => ({
+        ...e,
+        submit:
+          typeof error === "string"
+            ? error
+            : `Failed to ${isEditMode ? "update" : "add"} product.`,
+      }));
     }
   };
 
@@ -665,7 +565,7 @@ const AddProduct: React.FC = () => {
           <button onClick={() => navigate("/admin/products")}>
             <ArrowLeft />
           </button>
-          <h1>Add Product</h1>
+          <h1>{isEditMode ? "Edit Product" : "Add Product"}</h1>
         </div>
 
         <section className="flex w-full justify-between gap-4">
@@ -732,36 +632,12 @@ const AddProduct: React.FC = () => {
                   />
                 </div>
 
-                {/* Store (Seller) Name */}
-                <div className="flex flex-col mb-4">
-                  <label
-                    htmlFor="storeName"
-                    className="text-sm font-normal text-customBrown pb-2"
-                  >
-                    Store (Seller) *
-                  </label>
-                  <input
-                    type="text"
-                    id="storeName"
-                    name="storeName"
-                    value={formData.storeName}
-                    onChange={handleInputChange}
-                    placeholder="e.g., Motomart, Acme Parts Ltd"
-                    className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-3 rounded-[8px]"
-                  />
-                  {errors.storeName && (
-                    <p className="text-red-500 text-sm mt-1">
-                      {errors.storeName}
-                    </p>
-                  )}
-                </div>
-
                 <div className="flex flex-col mb-6">
                   <label
                     htmlFor="briefDescription"
                     className="text-sm font-normal text-customBrown pb-2"
                   >
-                    Brief Description
+                    Brief Description *
                   </label>
                   <textarea
                     name="briefDescription"
@@ -771,13 +647,16 @@ const AddProduct: React.FC = () => {
                     className="border w-full p-3 rounded-[8px] border-[#D9D9D9] focus:border-gray-600 focus:outline-none"
                     rows={3}
                   />
+                  {errors.briefDescription && (
+                    <p className="text-red-500 text-sm mt-1">{errors.briefDescription}</p>
+                  )}
                 </div>
                 <div className="flex flex-col mb-6">
                   <label
                     htmlFor="fullDescription"
                     className="text-sm font-normal text-customBrown pb-2"
                   >
-                    Full Description
+                    Full Description *
                   </label>
                   <textarea
                     name="fullDescription"
@@ -787,6 +666,9 @@ const AddProduct: React.FC = () => {
                     className="border w-full p-3 rounded-[8px] border-[#D9D9D9] focus:border-gray-600 focus:outline-none"
                     rows={6}
                   />
+                  {errors.fullDescription && (
+                    <p className="text-red-500 text-sm mt-1">{errors.fullDescription}</p>
+                  )}
                 </div>
               </div>
             </section>
@@ -802,16 +684,21 @@ const AddProduct: React.FC = () => {
                     htmlFor="productWeight"
                     className="text-sm font-normal text-customBrown pb-2"
                   >
-                    Product Weight
+                    Product Weight (kg) *
                   </label>
                   <input
-                    type="text"
+                    type="number"
+                    min="0"
+                    step="any"
                     id="productWeight"
                     name="weight"
                     value={formData.weight}
                     onChange={handleInputChange}
                     className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                   />
+                  {errors.weight && (
+                    <p className="text-red-500 text-sm mt-1">{errors.weight}</p>
+                  )}
                 </div>
                 <div>
                   <h3 className="text-sm font-semibold text-customBrown pb-4">
@@ -826,26 +713,11 @@ const AddProduct: React.FC = () => {
                         Length
                       </label>
                       <input
-                        type="text"
+                        type="number"
+                        min="0"
                         id="length"
                         name="length"
                         value={formData.length}
-                        onChange={handleInputChange}
-                        className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
-                      />
-                    </div>
-                    <div className="flex flex-col w-full">
-                      <label
-                        htmlFor="breadth"
-                        className="text-sm font-normal text-customBrown pb-2"
-                      >
-                        Breadth
-                      </label>
-                      <input
-                        type="text"
-                        id="breadth"
-                        name="breadth"
-                        value={formData.breadth}
                         onChange={handleInputChange}
                         className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                       />
@@ -858,10 +730,28 @@ const AddProduct: React.FC = () => {
                         Width
                       </label>
                       <input
-                        type="text"
+                        type="number"
+                        min="0"
                         id="width"
                         name="width"
                         value={formData.width}
+                        onChange={handleInputChange}
+                        className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
+                      />
+                    </div>
+                    <div className="flex flex-col w-full">
+                      <label
+                        htmlFor="height"
+                        className="text-sm font-normal text-customBrown pb-2"
+                      >
+                        Height
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        id="height"
+                        name="height"
+                        value={formData.height}
                         onChange={handleInputChange}
                         className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                       />
@@ -873,7 +763,7 @@ const AddProduct: React.FC = () => {
                     htmlFor="productMaterial"
                     className="text-sm font-normal text-customBrown pb-2"
                   >
-                    Product Material
+                    Product Material *
                   </label>
                   <input
                     type="text"
@@ -883,6 +773,9 @@ const AddProduct: React.FC = () => {
                     onChange={handleInputChange}
                     className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                   />
+                  {errors.material && (
+                    <p className="text-red-500 text-sm mt-1">{errors.material}</p>
+                  )}
                 </div>
               </div>
             </section>
@@ -992,6 +885,76 @@ const AddProduct: React.FC = () => {
                 </div>
               </div>
             </section>
+
+            {/* Fitments: the vehicles this part fits (drives maker/model/year search) */}
+            <section className="mt-8">
+              <h2 className="text-base font-semibold text-customBrown mb-[8px]">
+                Fits these vehicles
+              </h2>
+              <div className="border border-[#D9D9D9] w-full p-4 rounded-[12px] space-y-4">
+                {fitments.length === 0 && (
+                  <p className="text-sm text-customGray3">
+                    No vehicles yet. Add the makers and models this part fits so buyers can find it.
+                  </p>
+                )}
+                {fitments.map((f) => (
+                  <div key={f.id} className="grid grid-cols-6 gap-3 items-end">
+                    {([
+                      ["maker", "Maker *", makers],
+                      ["model", "Model *", models],
+                      ["engine", "Engine", engines],
+                    ] as const).map(([key, label, options]) => (
+                      <div key={key} className="flex flex-col col-span-2 md:col-span-1">
+                        <label className="text-xs text-customBrown pb-1">{label}</label>
+                        <select
+                          value={f[key]}
+                          onChange={(e) => updateFitment(f.id, key, e.target.value)}
+                          className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-3 rounded-[8px] text-sm"
+                        >
+                          <option value="">Select</option>
+                          {(options || []).map((o: any) => (
+                            <option key={o._id} value={o._id}>
+                              {o.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                    {(["yearFrom", "yearTo"] as const).map((key) => (
+                      <div key={key} className="flex flex-col col-span-2 md:col-span-1">
+                        <label className="text-xs text-customBrown pb-1">
+                          {key === "yearFrom" ? "From year *" : "To year *"}
+                        </label>
+                        <input
+                          type="number"
+                          min={1950}
+                          value={f[key]}
+                          onChange={(e) => updateFitment(f.id, key, e.target.value)}
+                          className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-3 rounded-[8px] text-sm"
+                        />
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setFitments((rows) => rows.filter((r) => r.id !== f.id))}
+                      className="mb-2"
+                    >
+                      <img src={circleX} alt="Remove vehicle" />
+                    </button>
+                  </div>
+                ))}
+                {errors.fitments && <p className="text-red-500 text-sm">{errors.fitments}</p>}
+                <button
+                  type="button"
+                  onClick={() => setFitments((rows) => [...rows, emptyFitment()])}
+                  disabled={fitments.length >= 50}
+                  className="border border-primary flex gap-1 items-center py-2 px-3 rounded-[6px] hover:bg-primary text-sm font-semibold text-primary hover:text-white disabled:opacity-50"
+                >
+                  <Plus className="w-4" />
+                  <span>Add vehicle</span>
+                </button>
+              </div>
+            </section>
           </div>
 
           {/* Right: inventory + pricing + tiers + flags + actions */}
@@ -1005,36 +968,10 @@ const AddProduct: React.FC = () => {
                 <div className="flex gap-6 items-center mb-6">
                   <div className="flex flex-col w-full">
                     <label
-                      htmlFor="stockStatus"
-                      className="text-sm font-normal text-customBrown pb-2"
-                    >
-                      Stock Status
-                    </label>
-                    {/* <input
-                      type="text"
-                      id="stockStatus"
-                      name="stockStatus"
-                      value={formData.stockStatus}
-                      onChange={handleInputChange}
-                      className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
-                    /> */}
-                    <select
-                      id="stockStatus"
-                      name="stockStatus"
-                      value={formData.stockStatus || "In Stock"}
-                      onChange={handleInputChange}
-                      className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
-                    >
-                      <option value="In Stock">In Stock</option>
-                      <option value="Out of Stock">Out of Stock</option>
-                    </select>
-                  </div>
-                  <div className="flex flex-col w-full">
-                    <label
                       htmlFor="quantityInStock"
                       className="text-sm font-normal text-customBrown pb-2"
                     >
-                      Quantity in Stock
+                      Quantity in Stock *
                     </label>
                     <input
                       type="number"
@@ -1045,6 +982,12 @@ const AddProduct: React.FC = () => {
                       min="0"
                       className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                     />
+                    <p className="text-xs text-customGray3 mt-1">
+                      The store shows "Out of Stock" when this is 0.
+                    </p>
+                    {errors.stock && (
+                      <p className="text-red-500 text-sm mt-1">{errors.stock}</p>
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-6 items-center mb-6">
@@ -1053,7 +996,7 @@ const AddProduct: React.FC = () => {
                       htmlFor="units"
                       className="text-sm font-normal text-customBrown pb-2"
                     >
-                      Units
+                      Units *
                     </label>
                     <input
                       type="text"
@@ -1061,8 +1004,12 @@ const AddProduct: React.FC = () => {
                       name="units"
                       value={formData.units}
                       onChange={handleInputChange}
+                      placeholder="e.g. piece, set, litre"
                       className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
                     />
+                    {errors.units && (
+                      <p className="text-red-500 text-sm mt-1">{errors.units}</p>
+                    )}
                   </div>
                   <div className="flex flex-col w-full">
                     <label
@@ -1133,7 +1080,7 @@ const AddProduct: React.FC = () => {
                       htmlFor="salesPrice"
                       className="text-sm font-normal text-customBrown pb-2"
                     >
-                      Display Price (₦) *
+                      Selling Price (₦) *
                     </label>
                     <input
                       type="number"
@@ -1168,22 +1115,21 @@ const AddProduct: React.FC = () => {
                     />
                   </div>
                   <div className="flex flex-col w-full">
-                    <label
-                      htmlFor="discountPrice"
-                      className="text-sm font-normal text-customBrown pb-2"
-                    >
-                      Discount Price (₦)
-                    </label>
-                    <input
-                      type="number"
-                      id="discountPrice"
-                      name="discountPrice"
-                      value={formData.discountPrice as any}
-                      onChange={handleInputChange}
-                      className="border border-[#D9D9D9] focus:border-gray-600 focus:outline-none w-full p-4 rounded-[8px]"
-                    />
+                    <span className="text-sm font-normal text-customBrown pb-2">
+                      Price after discount
+                    </span>
+                    <span className="p-4 rounded-[8px] bg-gray-50 text-customGray3">
+                      {num(formData.displayPrice) && num(formData.discount)
+                        ? `₦${Math.round(
+                            Number(formData.displayPrice) * (1 - Number(formData.discount) / 100)
+                          ).toLocaleString()}`
+                        : "—"}
+                    </span>
                   </div>
                 </div>
+                {errors.discount && (
+                  <p className="text-red-500 text-sm mt-1">{errors.discount}</p>
+                )}
               </div>
             </section>
 
@@ -1319,7 +1265,8 @@ const AddProduct: React.FC = () => {
               </div>
             </section>
 
-            {/* Flags */}
+            {/* Flags (admins only: the API ignores them from sellers) */}
+            {isAdmin && (
             <section className="mb-6">
               <h2 className="text-base font-semibold text-customBrown mb-[8px]">
                 Flags
@@ -1354,6 +1301,7 @@ const AddProduct: React.FC = () => {
                 </label>
               </div>
             </section>
+            )}
 
             {/* Actions */}
             <div className="flex items-center justify-between">
@@ -1372,14 +1320,18 @@ const AddProduct: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={loading.addProduct || uploadingAny}
-                  className="w-[130px] border border-primary bg-primary flex gap-2 items-center py-3 px-2 rounded-[6px] hover:bg-blue-700 text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                  disabled={loading.addProduct || loading.updateProduct || uploadingAny}
+                  className="min-w-[130px] border border-primary bg-primary flex gap-2 items-center py-3 px-2 rounded-[6px] hover:bg-blue-700 text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4" />
                   <span>
-                    {loading.addProduct || uploadingAny
+                    {loading.addProduct || loading.updateProduct || uploadingAny
                       ? "Saving…"
-                      : "Add Product"}
+                      : isEditMode
+                        ? "Save changes"
+                        : isAdmin
+                          ? "Add Product"
+                          : "Submit for review"}
                   </span>
                 </button>
               </div>
@@ -1387,9 +1339,6 @@ const AddProduct: React.FC = () => {
 
             {errors.submit && (
               <p className="text-red-600 text-sm mt-4">{errors.submit}</p>
-            )}
-            {errors.storeName && (
-              <p className="text-red-600 text-sm">{errors.storeName}</p>
             )}
           </div>
         </section>

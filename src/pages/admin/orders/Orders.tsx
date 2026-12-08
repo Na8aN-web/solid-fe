@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Search, Plus, Bell } from "lucide-react";
+import { Search, Plus } from "lucide-react";
 import ProductIcon from "../../../assets/productIcon.svg";
 import AdminLayout from "../components/AdminLayout";
 import FilterSection from "../components/FilterSection";
@@ -11,7 +11,10 @@ import {
   updateOrderStatus,
   AdminOrder,
   OrderStatus,
+  getOrderBuyerName,
+  getOrderRef,
 } from "../../../store/slices/adminDashboardSlice";
+import { formatNaira } from "../../../services/api/normalize";
 import LoaderSpinner from "../../../components/LoaderSpinner";
 import ErrorButton from "../../../components/ErrorButton";
 
@@ -22,6 +25,9 @@ const ORDER_STATUSES: OrderStatus[] = [
   "Delivered",
   "Cancelled",
 ];
+
+// A paid order moves forward through fulfilment; any order can be cancelled.
+const UPDATE_STATUSES: OrderStatus[] = ["Processing", "Shipped", "Delivered", "Cancelled"];
 
 // View-model so the table doesn't have to care whether user/product refs
 // came back populated (objects) or as raw ObjectId strings.
@@ -35,28 +41,7 @@ type TableOrder = {
   orderAmount: string;
   image: string;
   status: OrderStatus;
-};
-
-const getBuyerName = (user: any): string => {
-  if (!user) return "—";
-  if (typeof user === "string") return user.slice(-8).toUpperCase();
-  const name = `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim();
-  return name || user.email || "—";
-};
-
-const getFirstProductName = (item: any): string => {
-  const product = item?.product;
-  if (!product) return "Product";
-  if (typeof product === "string") return "Product";
-  return product.name || "Product";
-};
-
-const getFirstProductImage = (item: any): string => {
-  const product = item?.product;
-  if (product && typeof product === "object" && Array.isArray(product.images)) {
-    return product.images[0] || ProductIcon;
-  }
-  return ProductIcon;
+  paymentStatus?: AdminOrder["paymentStatus"];
 };
 
 const Orders: React.FC = () => {
@@ -85,16 +70,17 @@ const Orders: React.FC = () => {
       const firstItem = order.orderItems?.[0];
       return {
         id: order._id,
-        orderRef: order._id ? order._id.slice(-8).toUpperCase() : "—",
-        productName: getFirstProductName(firstItem),
+        orderRef: getOrderRef(order),
+        productName: firstItem?.name || "Product",
         extraItemsCount: Math.max((order.orderItems?.length ?? 1) - 1, 0),
-        buyerName: getBuyerName(order.user),
+        buyerName: getOrderBuyerName(order),
         orderDate: order.createdAt
           ? new Date(order.createdAt).toLocaleDateString()
           : "—",
-        orderAmount: `₦${(order.totalAmount ?? 0).toLocaleString()}`,
-        image: getFirstProductImage(firstItem),
+        orderAmount: formatNaira(order.totalAmount ?? 0),
+        image: firstItem?.image || ProductIcon,
         status: order.status,
+        paymentStatus: order.paymentStatus,
       };
     });
   }, [adminOrders]);
@@ -158,7 +144,7 @@ const Orders: React.FC = () => {
 
   const handleUpdate = (order: TableOrder) => {
     setOrderToUpdate(order);
-    setPendingStatus(order.status);
+    setPendingStatus(UPDATE_STATUSES.includes(order.status) ? order.status : "Processing");
   };
 
   const confirmUpdate = async () => {
@@ -170,12 +156,8 @@ const Orders: React.FC = () => {
       toast(`Order ${orderToUpdate.orderRef} status updated to ${pendingStatus}.`, "success");
       setOrderToUpdate(null);
     } catch (error: any) {
-      toast(`Failed to update order: ${error?.message || error}`, "error");
+      toast(typeof error === "string" ? error : "Failed to update the order.", "error");
     }
-  };
-
-  const handleNotify = (order: TableOrder) => {
-    toast(`${order.buyerName} was notified about order ${order.orderRef}.`, "success");
   };
 
   const handlePageChange = (page: number) => {
@@ -218,15 +200,6 @@ const Orders: React.FC = () => {
               >
                 <Plus className="w-4 h-4" />
                 Update Order Status
-              </button>
-              <button
-                onClick={() =>
-                  toast("Buyers with pending orders were notified.", "success")
-                }
-                className="flex gap-2 justify-center items-center px-4 py-2 md:min-w-[175px] min-h-[50px] text-[#003366] border border-[#003366] rounded-[6px] bg-white text-sm font-medium"
-              >
-                <Bell className="w-4 h-4" />
-                Notify Buyer
               </button>
             </div>
           </div>
@@ -340,15 +313,10 @@ const Orders: React.FC = () => {
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => handleUpdate(order)}
-                          className="px-3 py-1 bg-[#003366] text-white text-xs font-medium rounded-[4px] hover:bg-[#002244]"
+                          disabled={order.status === "Cancelled" || order.status === "Delivered"}
+                          className="px-3 py-1 bg-[#003366] text-white text-xs font-medium rounded-[4px] hover:bg-[#002244] disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           Update
-                        </button>
-                        <button
-                          onClick={() => handleNotify(order)}
-                          className="px-3 py-1 bg-white text-[#003366] border border-[#003366] text-xs font-medium rounded-[4px] hover:bg-gray-50"
-                        >
-                          Notify
                         </button>
                       </div>
                     </td>
@@ -386,16 +354,25 @@ const Orders: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
           <div className="bg-white rounded-lg w-[400px] p-6 shadow-lg">
             <h2 className="text-lg font-semibold mb-4">Update Order Status</h2>
-            <p className="text-sm text-gray-600 mb-4">
+            <p className="text-sm text-gray-600 mb-2">
               Order {orderToUpdate.orderRef} — {orderToUpdate.buyerName}
+            </p>
+            <p className="text-xs text-gray-500 mb-4">
+              {orderToUpdate.paymentStatus === "paid"
+                ? "The buyer is emailed when the order moves on. Cancelling a paid order records a refund."
+                : "This order isn't paid yet: it can only be cancelled."}
             </p>
             <select
               value={pendingStatus}
               onChange={(e) => setPendingStatus(e.target.value as OrderStatus)}
               className="w-full p-3 border rounded-md text-sm mb-6"
             >
-              {ORDER_STATUSES.map((status) => (
-                <option key={status} value={status}>
+              {UPDATE_STATUSES.map((status) => (
+                <option
+                  key={status}
+                  value={status}
+                  disabled={status !== "Cancelled" && orderToUpdate.paymentStatus !== "paid"}
+                >
                   {status}
                 </option>
               ))}

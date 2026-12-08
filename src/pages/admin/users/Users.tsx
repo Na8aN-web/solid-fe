@@ -1,5 +1,6 @@
 // src/pages/admin/users/Users.tsx
 import React, { useEffect, useMemo, useState } from "react";
+import { getUserDisplayName } from "../../../utils/roleUtils";
 import { Search, Plus, ChevronDown, ArrowUpDown, X } from "lucide-react";
 import AdminLayout from "../components/AdminLayout";
 import { useAppDispatch, useAppSelector } from "../../../store/hooks";
@@ -22,7 +23,7 @@ type TableUser = {
   userId: string;
   name: string;
   email: string;
-  accountType: "Personal" | "Wholesaler" | "Importer" | "Manufacturer";
+  accountType: "Personal" | "Wholesaler" | "Importer" | "Manufacturer" | "Sub-distributor" | "Admin";
   status: "Active" | "Inactive";
   isActive: boolean;
   dateJoined: string;
@@ -65,9 +66,7 @@ const Users: React.FC = () => {
     if (!Array.isArray(userList)) return [];
     return userList.map((u): TableUser => {
       const id = String((u as any)._id ?? (u as any).id ?? "");
-      const first = String((u as any).firstName ?? "");
-      const last = String((u as any).lastName ?? "");
-      const fullName = `${first} ${last}`.trim();
+      const fullName = getUserDisplayName(u);
       const email = String((u as any).email ?? "—");
 
       const roleStr = String((u as any).role ?? "").toLowerCase();
@@ -75,6 +74,8 @@ const Users: React.FC = () => {
       if (roleStr.includes("wholesale")) accountType = "Wholesaler";
       else if (roleStr.includes("import")) accountType = "Importer";
       else if (roleStr.includes("manufact")) accountType = "Manufacturer";
+      else if (roleStr.includes("subdistributor")) accountType = "Sub-distributor";
+      else if (roleStr === "admin") accountType = "Admin";
 
       const createdAt = (u as any).createdAt;
       const isActive = (u as any).isActive !== false;
@@ -107,7 +108,7 @@ const Users: React.FC = () => {
     return rows;
   }, [tableUsers, activeFilter, search]);
 
-  const filterOptions = ["All Users", "Personal", "Wholesaler", "Importer", "Manufacturer"];
+  const filterOptions = ["All Users", "Personal", "Wholesaler", "Importer", "Manufacturer", "Sub-distributor", "Admin"];
 
   const getStatusColor = (status: TableUser["status"]) => {
     switch (status) {
@@ -231,7 +232,7 @@ const Users: React.FC = () => {
               <tr><td colSpan={8} className="p-4"><LoaderSpinner txt="Users"/></td></tr>
             )}
             {usersError && !usersLoading && (
-              <tr><td colSpan={8} className="p-4 text-red-600">{usersError}<ErrorButton fetch={fetchAllUsers} error={usersError}/></td></tr>
+              <tr><td colSpan={8} className="p-4 text-red-600">{usersError}<ErrorButton fetch={() => dispatch(fetchAllUsers())} error={usersError}/></td></tr>
             )}
             {!usersLoading && !usersError && filteredUsers.map((user) => (
               <tr key={user.id} className="border-b border-gray-100 hover:bg-gray-50">
@@ -296,10 +297,10 @@ const Users: React.FC = () => {
               )}
               {!userLoading && !userError && userDetails && (
                 <div className="grid grid-cols-1 gap-4">
-                  <Item label="Name" value={`${userDetails.firstName ?? ""} ${userDetails.lastName ?? ""}`.trim() || "—"} />
+                  <Item label="Name" value={getUserDisplayName(userDetails)} />
                   <Item label="Email" value={userDetails.email ?? "—"} />
                   <Item label="Phone" value={userDetails.phoneNumber ?? "—"} />
-                  <Item label="Company" value={(userDetails as any).companyName ?? "—"} />
+                  <Item label="Company" value={userDetails.businessName || userDetails.name || "—"} />
                   <Item label="Account Type" value={userDetails.role ?? "—"} />
                   <Item
                     label="Date Joined"
@@ -318,8 +319,7 @@ const Users: React.FC = () => {
                   selectedUserId &&
                   toggleActive(
                     selectedUserId,
-                    `${userDetails?.firstName ?? ""} ${userDetails?.lastName ?? ""}`.trim() ||
-                      "User",
+                    getUserDisplayName(userDetails),
                     true
                   )
                 }
@@ -333,8 +333,7 @@ const Users: React.FC = () => {
                   selectedUserId &&
                   toggleActive(
                     selectedUserId,
-                    `${userDetails?.firstName ?? ""} ${userDetails?.lastName ?? ""}`.trim() ||
-                      "User",
+                    getUserDisplayName(userDetails),
                     false
                   )
                 }

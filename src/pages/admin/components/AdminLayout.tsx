@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Bell, Search, Menu } from "lucide-react";
 import { useSelector } from "react-redux";
 import AdminSidebar from "../components/AdminSidebar";
+import { isSeller, getUserDisplayName } from "../../../utils/roleUtils";
 
 interface AdminLayoutProps {
   children: React.ReactNode;
@@ -32,39 +33,12 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const user = useSelector((state: RootState) => state.auth.user);
 
-  // Get user display name based on role
-  const getUserDisplayName = () => {
-    if (!user) return "Admin User";
+  const getBusinessName = () => (isSeller(user) ? user?.businessName : null);
 
-    if (user.role === "SubDistributor" || user.role === "sub-distributors") {
-      // For subdistributors, prefer business owner name, fallback to first/last names
-      return (
-        user.businessOwnerName ||
-        (user.firstName && user.lastName
-          ? `${user.firstName} ${user.lastName}`
-          : user.firstName) ||
-        "Subdistributor"
-      );
-    }
-
-    // For regular admins
-    return user.firstName && user.lastName
-      ? `${user.firstName} ${user.lastName}`
-      : user.firstName || "Admin User";
-  };
-
-  // Get business name for subdistributors
-  const getBusinessName = () => {
-    if (user?.role === "SubDistributor" || user?.role === "sub-distributors") {
-      return user.businessName;
-    }
-    return null;
-  };
-
-  const displayName = getUserDisplayName();
+  const displayName = user ? getUserDisplayName(user) : "Admin User";
   const businessName = getBusinessName();
   const isSubdistributor =
-    user?.role === "SubDistributor" || user?.role === "sub-distributors";
+    isSeller(user);
 
   return (
     <div className="flex h-screen font-roboto">

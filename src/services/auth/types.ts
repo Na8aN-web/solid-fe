@@ -1,102 +1,74 @@
 // services/auth/types.ts
 
-export interface SignupData {
+export enum UserRole {
+  INDIVIDUAL = "Individual",
+  WHOLESALER = "Wholesaler",
+  MANUFACTURER = "Manufacturer",
+  IMPORTER = "Importer",
+  SUB_DISTRIBUTOR = "SubDistributor",
+  ADMIN = "Admin",
+}
+
+/** The roles that can sell, once their KYC is approved. */
+export const SELLER_ROLES: string[] = [
+  UserRole.MANUFACTURER,
+  UserRole.IMPORTER,
+  UserRole.SUB_DISTRIBUTOR,
+];
+
+/** A user as the API returns it (never with a password). */
+export interface ApiUser {
+  _id: string;
   email: string;
-  phoneNumber: string;
-  password: string;
-  role: UserRole;
+  role: UserRole | string;
+  verified: boolean;
+  isActive: boolean;
+  businessVerified: boolean;
+  phoneNumber?: string;
+  pendingEmail?: string;
+  avatar?: string;
   firstName?: string;
   lastName?: string;
-  companyName?: string;
-  name?: string; // For wholesaler
+  name?: string;
   businessName?: string;
   businessAddress?: string;
-  businessRCNumber?: string;
-  businessWebsite?: string;
+  store?: {
+    name?: string;
+    slug?: string;
+    logo?: string;
+    description?: string;
+  };
+  recentlyViewed?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** POST /auth/register: each role sends only its own fields. */
+export interface SignupData {
+  email: string;
+  password: string;
+  role: UserRole;
+  phoneNumber?: string;
+  firstName?: string; // Individual
+  lastName?: string; // Individual
+  name?: string; // Wholesaler
+  businessName?: string; // seller roles
+  businessAddress?: string; // seller roles
 }
 
 export interface AuthResponse {
-  message: string;
-  otpToken?: string; 
-  user: {
-    _id: string;
-    email: string;
-    phoneNumber: string;
-    role: UserRole;
-    firstName: string;
-    lastName: string;
-    verified: boolean;
-    recentlyViewed: any[];
-    createdAt: string;
-    updatedAt: string;
-    __v: number;
-    companyName?: string;
-    businessName?: string;
-    businessAddress?: string;
-    businessRCNumber?: string;
-    businessWebsite?: string;
-  };
-  
+  otpToken: string;
+  user: ApiUser;
 }
 
 export interface LoginResponse {
-  message: string;
-  user: {
-    _id: string;
-    email: string;
-    phoneNumber: string;
-    role: UserRole;
-    firstName: string;
-    lastName: string;
-    verified: boolean;
-    recentlyViewed: any[];
-    createdAt: string;
-    updatedAt: string;
-    __v: number;
-    companyName?: string;
-    businessName?: string;
-    businessAddress?: string;
-    businessRCNumber?: string;
-    businessWebsite?: string;
-  };
   token: string;
+  user: ApiUser;
 }
 
-export interface EmailVerificationResponse {
-  message: string;
-  user: {
-    _id: string;
-    email: string;
-    phoneNumber: string;
-    role: UserRole;
-    firstName: string;
-    lastName: string;
-    verified: boolean;
-    recentlyViewed: any[];
-    createdAt: string;
-    updatedAt: string;
-    __v: number;
-    companyName?: string;
-    businessName?: string;
-    businessAddress?: string;
-    businessRCNumber?: string;
-    businessWebsite?: string;
-  };
-}
-
-// Updated UserRole enum to match API
-export enum UserRole {
-  INDIVIDUAL = 'Individual',
-  WHOLESALER = 'Wholesaler'
-}
-
-// Updated account type mapping
 export const accountTypeToUserRole = {
-  'mechanics': UserRole.INDIVIDUAL,
-  'sub-distributors': UserRole.WHOLESALER,
-  // Remove unused types
-  // 'importers': UserRole.IMPORTER,
-  // 'manufacturers': UserRole.MANUFACTURER
+  mechanics: UserRole.INDIVIDUAL,
+  "sub-distributors": UserRole.WHOLESALER,
 } as const;
 
 export type AccountType = keyof typeof accountTypeToUserRole;

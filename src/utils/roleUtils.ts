@@ -1,53 +1,48 @@
 // utils/roleUtils.ts
+import { SELLER_ROLES } from "../services/auth/types";
 
 export interface User {
   firstName?: string;
   lastName?: string;
-  businessOwnerName?: string;
+  name?: string;
   businessName?: string;
   role?: string;
   email?: string;
+  businessVerified?: boolean;
 }
 
-export const isSubdistributor = (user: User | null): boolean => {
-  return user?.role === "SubDistributor" || user?.role === "sub-distributors";
-};
+/** Manufacturer, Importer or SubDistributor: can sell once their KYC is approved. */
+export const isSeller = (user: User | null | undefined): boolean =>
+  !!user?.role && SELLER_ROLES.includes(user.role);
 
-export const isFullAdmin = (user: User | null): boolean => {
-  return user?.role === "Admin" || user?.role === "SuperAdmin";
-};
+export const isFullAdmin = (user: User | null | undefined): boolean =>
+  user?.role === "Admin";
 
-export const getUserDisplayName = (user: User | null): string => {
+/** @deprecated use isSeller: every seller role shares the seller dashboard. */
+export const isSubdistributor = isSeller;
+
+/** Wholesalers, and verified Importers and SubDistributors, buy at tiered prices. */
+export const buysAtTieredPrices = (user: User | null | undefined): boolean =>
+  user?.role === "Wholesaler" ||
+  ((user?.role === "Importer" || user?.role === "SubDistributor") && !!user?.businessVerified);
+
+export const getUserDisplayName = (user: User | null | undefined): string => {
   if (!user) return "User";
-  
-  if (isSubdistributor(user)) {
-    // For subdistributors, prefer business owner name, fallback to first/last names
-    return user.businessOwnerName || 
-           (user.firstName && user.lastName ? `${user.firstName} ${user.lastName}` : user.firstName) || 
-           "Subdistributor";
+  if (user.firstName || user.lastName) {
+    return [user.firstName, user.lastName].filter(Boolean).join(" ");
   }
-  
-  // For regular admins and other users
-  return user.firstName && user.lastName 
-    ? `${user.firstName} ${user.lastName}` 
-    : user.firstName || "User";
+  return user.name || user.businessName || user.email || "User";
 };
 
-export const getBusinessInfo = (user: User | null) => {
-  if (!user || !isSubdistributor(user)) return null;
-  
-  return {
-    businessName: user.businessName,
-    businessOwnerName: user.businessOwnerName
-  };
-};
+export const getBusinessInfo = (user: User | null | undefined) =>
+  isSeller(user) ? { businessName: user?.businessName } : null;
 
-// Helper to get appropriate dashboard title
-export const getDashboardTitle = (user: User | null, defaultTitle: string = "Dashboard"): string => {
-  if (isSubdistributor(user)) {
-    const businessName = user?.businessName;
-    return businessName ? `${businessName} - Seller Dashboard` : "Seller Dashboard";
+export const getDashboardTitle = (
+  user: User | null | undefined,
+  defaultTitle: string = "Dashboard"
+): string => {
+  if (isSeller(user)) {
+    return user?.businessName ? `${user.businessName} - Seller Dashboard` : "Seller Dashboard";
   }
-  
   return defaultTitle;
 };

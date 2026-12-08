@@ -5,6 +5,7 @@ import { syncGuestCartToBackend } from "../../store/slices/cartSlice";
 import { useAppDispatch, useAppSelector } from "../../store/hooks";
 import { loginUser, clearError, initiateGoogleLogin } from "../../store/slices/authSlice";
 import { useToast } from "../../components/Toast";
+import { isFullAdmin } from "../../utils/roleUtils";
 
 interface LoginData {
   email: string;
@@ -24,9 +25,11 @@ const Login = () => {
   const { toast } = useToast();
 
   const dispatch = useAppDispatch();
-  const { isLoading, error, isAuthenticated } = useAppSelector(
+  const { isLoading, error, isAuthenticated, user } = useAppSelector(
     (state) => state.auth
   );
+  // Admins land on their dashboard; everyone else on the shop.
+  const homeFor = (u: typeof user) => (isFullAdmin(u) ? "/admin/dashboard" : "/home");
 
   useEffect(() => {
     dispatch(clearError());
@@ -51,9 +54,10 @@ const Login = () => {
   useEffect(() => {
     if (isAuthenticated && !isSyncing) {
       // Don't navigate yet if we're still syncing cart
-      navigate("/home");
+      navigate(homeFor(user));
     }
-  }, [isAuthenticated, isSyncing, navigate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, isSyncing, navigate, user]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -69,41 +73,31 @@ const Login = () => {
   const handleLogin = async (emailOrPhone: string, password: string) => {
     try {
       setIsSyncing(true);
-      
-      // Dispatch login and wait for it to complete
-      await dispatch(loginUser({ email: emailOrPhone, password })).unwrap();
-      await dispatch(syncGuestCartToBackend()).unwrap();
-      
-      // Check if user came from checkout
-      const shouldRedirectToCheckout = sessionStorage.getItem('checkout_redirect');
-      
+      const result = await dispatch(loginUser({ email: emailOrPhone, password })).unwrap();
+      // The API merges a guest's cart into the account at sign-in: reload it.
+      await dispatch(syncGuestCartToBackend());
+
+      const shouldRedirectToCheckout = sessionStorage.getItem("checkout_redirect");
       if (shouldRedirectToCheckout) {
-        sessionStorage.removeItem('checkout_redirect');
-        navigate('/checkout');
+        sessionStorage.removeItem("checkout_redirect");
+        navigate("/checkout");
       } else {
-        navigate('/home');
+        navigate(homeFor(result?.user));
       }
+    } catch (rejection: any) {
+      if (rejection && typeof rejection === "object" && rejection.code === "EMAIL_NOT_VERIFIED") {
+        toast(rejection.message, "warning");
+        navigate("/verify-email");
+      }
+      // Other errors are shown from the auth state.
     } finally {
       setIsSyncing(false);
     }
   };
 
-  const handleGoogleLogin = async () => {
-    try {
-      setIsSyncing(true);
-      await dispatch(initiateGoogleLogin()).unwrap();
-      
-      // Sync cart after Google login
-      await dispatch(syncGuestCartToBackend()).unwrap();
-      
-      const shouldRedirectToCheckout = sessionStorage.getItem('checkout_redirect');
-      if (shouldRedirectToCheckout) {
-        sessionStorage.removeItem('checkout_redirect');
-        navigate('/checkout');
-      }
-    } finally {
-      setIsSyncing(false);
-    }
+  // Google sign-in leaves the app: the API redirects back to /home?token=...
+  const handleGoogleLogin = () => {
+    dispatch(initiateGoogleLogin());
   };
 
   return (
